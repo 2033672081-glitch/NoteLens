@@ -274,5 +274,5 @@ jobs:
           ls -lh "$OUT_ZIP"
           cat "$OUT_SHA"
 
-          gh release upload "$RELEASE_TAG" "$OUT_ZIP" "$OUT_SHA" --clobber
+          gh release upload "$RELEASE_TAG" "$OUT_ZIP" "$OUT_SHA" --repo "$GITHUB_REPOSITORY" --clobber
           echo "UPLOADED_MACOS_RELEASE: $ZIP_NAME"
