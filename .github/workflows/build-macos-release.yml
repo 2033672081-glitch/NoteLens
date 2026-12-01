@@ -20,9 +20,6 @@ jobs:
           - arch: arm64
             runner: macos-15
             py_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz"
-          - arch: x64
-            runner: macos-15-intel
-            py_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-apple-darwin-install_only_stripped.tar.gz"
 
     runs-on: ${{ matrix.runner }}
     env:
@@ -233,18 +230,21 @@ jobs:
           print('MACOS_IMPORT_OK:', out_root, 'torch', torch.__version__, 'font', type(f_zh).__name__)
           PYEOF
 
-          # Live HTTP server smoke test on port 18000 (avoid curl|grep -q SIGPIPE under pipefail)
+          # Live HTTP server smoke test on port 18000 (file-based check, zero pipe SIGPIPE)
           "$PY" -B -X utf8 -m uvicorn app.server:app --host 127.0.0.1 --port 18000 &
           SRV_PID=$!
           OK=0
+          SMOKE_HTML="$RUNNER_TEMP/smoke.html"
           for _ in $(seq 1 40); do
-            BODY="$(curl -fsS --max-time 2 "http://127.0.0.1:18000/" 2>/dev/null || true)"
-            if printf '%s' "$BODY" | grep -qi "NoteLens"; then
-              OK=1
-              break
+            if curl -fsS --max-time 2 "http://127.0.0.1:18000/" -o "$SMOKE_HTML" 2>/dev/null; then
+              if grep -qi "NoteLens" "$SMOKE_HTML"; then
+                OK=1
+                break
+              fi
             fi
             sleep 0.5
           done
+          rm -f "$SMOKE_HTML"
           kill "$SRV_PID" 2>/dev/null || true
           wait "$SRV_PID" 2>/dev/null || true
           if [ "$OK" -ne 1 ]; then
