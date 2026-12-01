@@ -572,6 +572,164 @@ def cmd_status(run_dir: Path) -> dict[str, Any]:
     }
 
 
+def _extract_octave_shift_event(d: dict[str, Any]) -> tuple[str, int, int | None] | None:
+    """Parse both flat and nested octave_shift direction dicts -> (shift_type, size, explicit_staff)."""
+    if not isinstance(d, dict):
+        return None
+    dt = str(d.get("type") or "").strip().lower()
+    explicit_staff = int(d["staff"]) if d.get("staff") is not None else None
+    if dt in ("octave_shift", "octave-shift"):
+        st_v = str(d.get("shift_type") or d.get("val") or "").strip().lower()
+        sz_v = int(d.get("size") or 8)
+        if st_v in ("down", "up", "stop"):
+            return (st_v, sz_v, explicit_staff)
+        return None
+    for nk in ("octave_shift", "octave-shift"):
+        sub = d.get(nk)
+        if isinstance(sub, dict):
+            st_v = str(sub.get("type") or sub.get("shift_type") or sub.get("val") or "").strip().lower()
+            sz_v = int(sub.get("size") or d.get("size") or 8)
+            sub_st = int(sub["staff"]) if sub.get("staff") is not None else explicit_staff
+            if st_v in ("down", "up", "stop"):
+                return (st_v, sz_v, sub_st)
+    return None
+
+
+def _iter_measure_octave_shifts(mc: dict[str, Any]) -> list[tuple[int, str, int]]:
+    """Return ordered list of (staff, shift_type, size) events inside one measure."""
+    out: list[tuple[int, str, int]] = []
+    for dk in ("header_directions", "directions"):
+        for d in (mc.get(dk) or []):
+            parsed = _extract_octave_shift_event(d)
+            if parsed is not None:
+                st_v, sz_v, exp_st = parsed
+                out.append((exp_st if exp_st is not None else 1, st_v, sz_v))
+    for v in (mc.get("voices") or []):
+        if not isinstance(v, dict):
+            continue
+        d_staff = int(v.get("default_staff") or 1)
+        for ev in (v.get("events") or []):
+            if not isinstance(ev, dict):
+                continue
+            for edk in ("directions_before", "directions", "directions_after"):
+                for d in (ev.get(edk) or []):
+                    parsed = _extract_octave_shift_event(d)
+                    if parsed is not None:
+                        st_v, sz_v, exp_st = parsed
+                        out.append((exp_st if exp_st is not None else d_staff, st_v, sz_v))
+    return out
+
+
+def _state_mentions_octave_shift(state_dict: dict[str, Any] | None, staff_num: int) -> bool:
+    """Return True if an entry_state / exit_state explicitly declares an active 8va/8vb on staff_num."""
+    if not isinstance(state_dict, dict) or not state_dict:
+        return False
+    for k in ("octave_shift", "octave_shifts", "active_octave_shift"):
+        val = state_dict.get(k)
+        if isinstance(val, dict):
+            st_v = str(val.get("shift_type") or val.get("type") or "").strip().lower()
+            st_n = val.get("staff")
+            if st_v in ("down", "up", "8va", "8vb", "15ma", "15mb") and (st_n is None or int(st_n) == staff_num):
+                return True
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, dict):
+                    st_v = str(item.get("shift_type") or item.get("type") or "").strip().lower()
+                    st_n = item.get("staff")
+                    if st_v in ("down", "up", "8va", "8vb", "15ma", "15mb") and (st_n is None or int(st_n) == staff_num):
+                        return True
+        elif isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("down", "up", "8va", "8vb", "15ma", "15mb"):
+                return True
+    for flag_k in ("8va", "8vb", "15ma", "15mb"):
+        if state_dict.get(flag_k):
+            return True
+    return False
+
+
+def _inject_octave_shift_stop(
+    prev_m: dict[str, Any] | None,
+    next_m: dict[str, Any],
+    *,
+    staff: int,
+    size: int,
+) -> None:
+    """Safely close a dangling octave_shift at the end of prev_m (or start of next_m as fallback)."""
+    stop_dir = {"type": "octave_shift", "shift_type": "stop", "size": int(size or 8), "staff": int(staff)}
+    if isinstance(prev_m, dict):
+        voices = [v for v in (prev_m.get("voices") or []) if isinstance(v, dict)]
+        target_v = next((v for v in voices if int(v.get("default_staff") or 1) == staff and (v.get("events") or [])), None)
+        if target_v is not None:
+            evs = target_v.get("events") or []
+            last_ev = evs[-1]
+            if isinstance(last_ev, dict):
+                last_ev.setdefault("directions_after", []).append(stop_dir)
+                return
+    next_m.setdefault("header_directions", []).insert(0, stop_dir)
+
+
+def _guard_cross_window_octave_shifts(
+    stitched_units: list[dict[str, Any]],
+    win_meta_by_unit_gm: dict[tuple[str, int], tuple[str, dict[str, Any], dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Auto-close unclosed 8va/8vb at window/system boundaries when the next independent window does not continue it."""
+    auto_closed: list[dict[str, Any]] = []
+    by_part: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for u in stitched_units:
+        tids = tuple(str(t) for t in (u.get("track_ids") or [u.get("unit_key") or ""]))
+        by_part.setdefault(tids, []).append(u)
+
+    for _, part_units in by_part.items():
+        active_oct: dict[int, tuple[int, str, int]] = {}
+        prev_win_sig: tuple[str, str] | None = None
+        prev_m: dict[str, Any] | None = None
+        prev_exit_state: dict[str, Any] = {}
+        for u in part_units:
+            uk = str(u.get("unit_key") or "")
+            for mc in (u.get("measures") or []):
+                if not isinstance(mc, dict):
+                    continue
+                gm = int(mc.get("global_m") or 0)
+                w_file, entry_st, exit_st = win_meta_by_unit_gm.get((uk, gm), ("", {}, {}))
+                cur_win_sig = (uk, w_file)
+                m_octs = _iter_measure_octave_shifts(mc)
+
+                if prev_win_sig is not None and cur_win_sig != prev_win_sig and active_oct:
+                    for st_num, (open_gm, stype, sz) in list(active_oct.items()):
+                        next_handles = any(s == st_num and t in ("down", "up", "stop") for s, t, _ in m_octs)
+                        if (
+                            not next_handles
+                            and not _state_mentions_octave_shift(entry_st, st_num)
+                            and not _state_mentions_octave_shift(prev_exit_state, st_num)
+                        ):
+                            _inject_octave_shift_stop(prev_m, mc, staff=st_num, size=sz)
+                            del active_oct[st_num]
+                            auto_closed.append({
+                                "unit_key": uk,
+                                "opened_at_m": open_gm,
+                                "closed_before_m": gm,
+                                "staff": st_num,
+                                "shift_type": stype,
+                                "size": sz,
+                                "reason": "unclosed_octave_shift_across_window_boundary",
+                            })
+
+                for s, t, sz in m_octs:
+                    if t in ("down", "up"):
+                        active_oct[s] = (gm, t, sz)
+                    elif t == "stop":
+                        if s in active_oct:
+                            del active_oct[s]
+                        else:
+                            active_oct.clear()
+
+                prev_win_sig = cur_win_sig
+                prev_m = mc
+                prev_exit_state = exit_st
+    return auto_closed
+
+
 def cmd_save(
     run_dir: Path,
     unit_key: str,
@@ -612,6 +770,17 @@ def cmd_save(
         if mw.get("global_m") is not None
     ]
     expected_gm_set = set(expected_gms)
+    bar_in_sys_by_gm = {
+        int(mw["global_m"]): int(mw.get("bar_in_system") or 0)
+        for mw in (win_meta.get("measures_in_window") or [])
+        if mw.get("global_m") is not None
+    }
+    prior_ts_by_bar = {
+        int(t.get("bar_in_system") or 0): str(t.get("value") or "").strip()
+        for t in (job.time_signatures_prior or [])
+        if t.get("value")
+    }
+    prior_ts_values = set(prior_ts_by_bar.values())
     density_by_gm = {
         int(m.get("global_m") or 0): (m.get("density") or {})
         for m in (u4a.get("measures") or [])
@@ -644,9 +813,16 @@ def cmd_save(
     schema_issues = []
     missing_staff_issues = []
     lazy_rest_issues = []
+    meter_issues = []
+    meter_change_checks = []
     mark_omission_alerts = []
     octave_shift_checks = []
+    unclosed_octave_shifts: list[dict[str, Any]] = []
+    win_open_oct: dict[int, tuple[int, str, int]] = {}
     tremolo_checks = []
+    entry_state_dict = parsed.get("entry_state") if isinstance(parsed.get("entry_state"), dict) else {}
+    exit_state_dict = parsed.get("exit_state") if isinstance(parsed.get("exit_state"), dict) else {}
+    active_ts_scan = str(entry_state_dict.get("time_sig") or fallback_ts or "").strip()
     _BAND_ISSUE_CODES = {
         "invalid_tab_position",
         "tab_pitch_mismatch",
@@ -664,12 +840,56 @@ def cmd_save(
         mc = dict(m_obj)
         mc["_is_overlap"] = ov_by_gm.get(gm, False)
         out_ms.append(mc)
-        err = _measure_beat_error(mc, fallback_ts)
+        eff_fallback_ts = active_ts_scan or fallback_ts
+        err = _measure_beat_error(mc, eff_fallback_ts)
         if err > 0.05:
             issues.append({"global_m": gm, "beat_err_q": round(err, 3)})
+
+        # Anti-hallucinated time signature guard (catches invented meters like 6/4 or 5/4 used to absorb miscounted notes)
+        raw_ts = str(mc.get("time_sig") or "").strip()
+        bar_in_sys = int(mc.get("bar_in_system") or bar_in_sys_by_gm.get(gm) or 0)
+        if raw_ts:
+            norm_raw = "4/4" if raw_ts.upper() == "C" else ("2/2" if raw_ts.upper() in ("C|", "CUT") else raw_ts)
+            norm_prev = "4/4" if active_ts_scan.upper() == "C" else ("2/2" if active_ts_scan.upper() in ("C|", "CUT") else active_ts_scan)
+            ts_parts = norm_raw.split("/")
+            ts_valid = len(ts_parts) == 2 and ts_parts[0].isdigit() and ts_parts[1].isdigit() and int(ts_parts[0]) > 0 and int(ts_parts[1]) > 0
+            if not ts_valid:
+                schema_issues.append({
+                    "global_m": gm,
+                    "event_idx": 0,
+                    "message": f"非法拍号 time_sig={raw_ts!r}，必须形如 '4/4'、'3/4'、'6/8'",
+                })
+            else:
+                expected_prior_here = prior_ts_by_bar.get(bar_in_sys)
+                if expected_prior_here and norm_raw != expected_prior_here:
+                    meter_issues.append({
+                        "global_m": gm,
+                        "expected_ts": expected_prior_here,
+                        "written_ts": raw_ts,
+                        "message": (
+                            f"M{gm}: time_sig={raw_ts!r} 与 Step 2/4a 先验拍号 {expected_prior_here!r} 冲突；"
+                            "严禁虚构拍号（如 5/4、6/4）来凑时值，请对照原图确认真实拍号并重新数拍！"
+                        ),
+                    })
+                elif norm_prev and norm_raw != norm_prev and norm_raw not in prior_ts_values:
+                    msg_mc = (
+                        f"M{gm}: time_sig changed '{norm_prev}' -> '{raw_ts}' (not in time_signatures_prior). "
+                        f"Verify on zoom_clean_path that '{raw_ts}' is actually engraved at M{gm}; "
+                        f"NEVER invent a fake time signature (e.g. 5/4 or 6/4) to absorb miscounted subdivisions — recount in '{norm_prev}' if unprinted!"
+                    )
+                    meter_change_checks.append(msg_mc)
+                    if err > 0.05:
+                        meter_issues.append({
+                            "global_m": gm,
+                            "expected_ts": norm_prev,
+                            "written_ts": raw_ts,
+                            "message": msg_mc,
+                        })
+                active_ts_scan = norm_raw
+
         vrep = verify_measure(
             mc,
-            active_ts_str=fallback_ts,
+            active_ts_str=active_ts_scan or fallback_ts,
             n_staves=job.n_staves,
             is_unpitched=job.is_unpitched,
             barline_trust="high",
@@ -759,7 +979,7 @@ def cmd_save(
                     "message": f"M{gm} 原图有明显音符墨迹，疑似偷懒填了整小节休止；请重看 zoom_clean_path 确认",
                 })
 
-        # Universal lightweight octave_shift polarity check (fires ONLY if octave_shift is emitted; zero cost otherwise)
+        # Universal lightweight octave_shift polarity & open/close tracking (fires ONLY if octave_shift is emitted)
         _bar_dirs_all: list[dict[str, Any]] = [
             d for dk in ("header_directions", "directions")
             for d in (mc.get(dk) or []) if isinstance(d, dict)
@@ -774,17 +994,22 @@ def cmd_save(
                     for d in (ev.get(edk) or []):
                         if isinstance(d, dict):
                             _bar_dirs_all.append(d)
-        for d in _bar_dirs_all:
-            if d.get("type") == "octave_shift":
-                st_v = str(d.get("shift_type") or "").strip().lower()
-                if st_v == "up":
-                    octave_shift_checks.append(
-                        f"M{gm}: octave_shift has shift_type='up' (which means 8vb / 1 octave LOWER!). If the score prints 8va (1 octave HIGHER), change it to 'down' and re-save."
-                    )
-                elif st_v == "down":
-                    octave_shift_checks.append(
-                        f"M{gm}: octave_shift has shift_type='down' (8va / 1 octave HIGHER — verify 8va is engraved and do not forget shift_type='stop' at the end hook)."
-                    )
+        for st_oct, st_v, sz_v in _iter_measure_octave_shifts(mc):
+            if st_v == "up":
+                win_open_oct[st_oct] = (gm, st_v, sz_v)
+                octave_shift_checks.append(
+                    f"M{gm}: octave_shift has shift_type='up' (which means 8vb / 1 octave LOWER!). If the score prints 8va (1 octave HIGHER), change it to 'down' and re-save."
+                )
+            elif st_v == "down":
+                win_open_oct[st_oct] = (gm, st_v, sz_v)
+                octave_shift_checks.append(
+                    f"M{gm}: octave_shift has shift_type='down' (8va / 1 octave HIGHER — verify 8va is engraved and do not forget shift_type='stop' at the end hook)."
+                )
+            elif st_v == "stop":
+                if st_oct in win_open_oct:
+                    del win_open_oct[st_oct]
+                else:
+                    win_open_oct.clear()
 
         # Lightweight two-note alternating tremolo sanity check (fires ONLY when fTrem detected or consecutive single tremolos found)
         _has_two_note_trem = False
@@ -905,6 +1130,21 @@ def cmd_save(
                         "message": f"M{gm}: vocal staff has corridor ink below/above staff but lyrics count is 0; check Image 1 for sung lyrics.",
                     })
 
+    for st_open, (open_gm, stype_open, sz_open) in sorted(win_open_oct.items()):
+        if not _state_mentions_octave_shift(exit_state_dict, st_open):
+            unclosed_octave_shifts.append({
+                "staff": st_open,
+                "opened_at_m": open_gm,
+                "shift_type": stype_open,
+                "size": sz_open,
+            })
+            octave_shift_checks.append(
+                f"UNCLOSED octave_shift on staff {st_open} (opened '{stype_open}' at M{open_gm}, never closed before window end): "
+                "check zoom_clean_path whether the 8va/8vb dashed hook ended inside this window and add shift_type='stop' — "
+                "otherwise later bars may shift by an octave! If 8va/8vb genuinely continues into the next window, set "
+                f"exit_state.octave_shift={{'staff':{st_open},'shift_type':'{stype_open}'}}."
+            )
+
     missing_measures = [gm for gm in expected_gms if gm not in seen_gms]
     extra_measures = [gm for gm in sorted(seen_gms) if gm not in expected_gm_set]
     needs_fix_flag = bool(
@@ -915,6 +1155,7 @@ def cmd_save(
         or schema_issues
         or missing_staff_issues
         or lazy_rest_issues
+        or meter_issues
     )
     issue_summary = {
         "beat_issues": len(issues),
@@ -924,9 +1165,21 @@ def cmd_save(
         "schema_issues": len(schema_issues),
         "missing_staff_issues": len(missing_staff_issues),
         "lazy_rest_issues": len(lazy_rest_issues),
+        "meter_issues": len(meter_issues),
     }
 
     tier, _ = _classify_unit(job, u4a)
+    win_out_dir.mkdir(parents=True, exist_ok=True)
+    out_p = win_out_dir / _win_fname(unit_key, window_file)
+    prev_attempt = 0
+    if out_p.is_file():
+        try:
+            prev_doc = json.loads(out_p.read_text(encoding="utf-8"))
+            prev_attempt = int(prev_doc.get("save_attempt") or 1)
+        except Exception:
+            prev_attempt = 1
+    save_attempt = prev_attempt + 1
+
     wc = {
         "unit_key": unit_key,
         "window_file": window_file,
@@ -935,8 +1188,8 @@ def cmd_save(
         "dual_image": True,
         "tier": tier,
         "enable_thinking": True,
-        "entry_state": parsed.get("entry_state") if isinstance(parsed.get("entry_state"), dict) else {},
-        "exit_state": parsed.get("exit_state") if isinstance(parsed.get("exit_state"), dict) else {},
+        "entry_state": entry_state_dict,
+        "exit_state": exit_state_dict,
         "measures": out_ms,
         "model": agent_label,
         "trust_mode": "vlm_first",
@@ -945,11 +1198,11 @@ def cmd_save(
         "reasoning_tokens": 0,
         "usage": {},
         "elapsed_sec": 0.0,
+        "save_attempt": save_attempt,
         "save_needs_fix": needs_fix_flag,
         "save_issue_summary": issue_summary,
+        "unclosed_octave_shifts": unclosed_octave_shifts,
     }
-    win_out_dir.mkdir(parents=True, exist_ok=True)
-    out_p = win_out_dir / _win_fname(unit_key, window_file)
     atomic_write_json(out_p, wc)
     resp_out: dict[str, Any] = {
         "ok": True,
@@ -964,11 +1217,17 @@ def cmd_save(
         "schema_issues": schema_issues[:12],
         "missing_staff_issues": missing_staff_issues[:8],
         "lazy_rest_issues": lazy_rest_issues[:8],
+        "meter_issues": meter_issues[:8],
+        "save_attempt": save_attempt,
         "needs_fix": needs_fix_flag,
         "saved": str(out_p),
     }
     if octave_shift_checks:
         resp_out["octave_shift_check"] = octave_shift_checks[:8]
+    if unclosed_octave_shifts:
+        resp_out["unclosed_octave_shifts"] = unclosed_octave_shifts
+    if meter_change_checks:
+        resp_out["meter_change_check"] = meter_change_checks[:8]
     if tremolo_checks:
         resp_out["tremolo_check"] = tremolo_checks[:8]
     if is_precision_profile:
@@ -1107,6 +1366,7 @@ def cmd_compile(
     pages: str | None = None,
     agent_label: str = "desktop-agent-high",
     normalize_playback_terms: bool = True,
+    allow_unfixed: bool = False,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     win_out_dir = _windows_dir(run_dir)
@@ -1127,7 +1387,43 @@ def cmd_compile(
             except Exception:
                 continue
 
+    # Guard against skipping unresolved save_needs_fix windows without ever retrying them
+    unfixed_windows: list[dict[str, Any]] = []
+    never_retried_unfixed: list[dict[str, Any]] = []
+    for j in jobs:
+        u4a = u_map.get(j.unit_key) or {}
+        for wm in (u4a.get("reading_windows") or []):
+            k = f"{j.unit_key}::{wm['window_file']}"
+            doc = sub_wins.get(k)
+            if not doc or not doc.get("save_needs_fix"):
+                continue
+            att = int(doc.get("save_attempt") or 1)
+            entry_info = {
+                "unit_key": j.unit_key,
+                "window_file": str(wm["window_file"]),
+                "save_attempt": att,
+                "issues": doc.get("save_issue_summary") or {},
+            }
+            unfixed_windows.append(entry_info)
+            if att < 2:
+                never_retried_unfixed.append(entry_info)
+
+    if never_retried_unfixed and not allow_unfixed:
+        return {
+            "ok": False,
+            "blocked_by_unfixed_windows": True,
+            "run_dir": str(run_dir),
+            "unfixed_windows_count": len(never_retried_unfixed),
+            "unfixed_windows": never_retried_unfixed,
+            "message": (
+                f"Compile blocked: {len(never_retried_unfixed)} window(s) still have save_needs_fix=true and were never retried "
+                "(save_attempt=1). Re-inspect zoom_clean_path, fix & re-save those windows first; if a minor residual warning remains "
+                "after retrying (save_attempt>=2), compile proceeds automatically (or pass --allow-unfixed)."
+            ),
+        }
+
     stitched_units = []
+    win_meta_by_unit_gm: dict[tuple[str, int], tuple[str, dict[str, Any], dict[str, Any]]] = {}
     from_agent = 0
     from_skip = 0
     from_local = 0
@@ -1141,6 +1437,19 @@ def cmd_compile(
                 u_wcs.append(sub_wins[k])
         if u_wcs:
             ms = stitch_unit_measures(j, u_wcs)
+            for wc in u_wcs:
+                wf = str(wc.get("window_file") or "")
+                en_st = wc.get("entry_state") if isinstance(wc.get("entry_state"), dict) else {}
+                ex_st = wc.get("exit_state") if isinstance(wc.get("exit_state"), dict) else {}
+                for m_raw in (wc.get("measures") or []):
+                    if not isinstance(m_raw, dict):
+                        continue
+                    gm_raw = int(m_raw.get("global_m") or 0)
+                    if gm_raw <= 0:
+                        continue
+                    key_ug = (j.unit_key, gm_raw)
+                    if key_ug not in win_meta_by_unit_gm or not bool(m_raw.get("_is_overlap")):
+                        win_meta_by_unit_gm[key_ug] = (wf, en_st, ex_st)
             from_agent += 1
             u_model = agent_label
             u_trust = "vlm_first"
@@ -1168,6 +1477,8 @@ def cmd_compile(
             "model": u_model,
             "measures": ms,
         })
+
+    oct_auto_closed = _guard_cross_window_octave_shifts(stitched_units, win_meta_by_unit_gm)
 
     step4b_doc = {
         "schema_version": "step4b_v2",
@@ -1240,6 +1551,8 @@ def cmd_compile(
         ],
         "step5": step5_summary,
         "integrity_audit": audit,
+        "octave_shift_auto_closed": oct_auto_closed,
+        "unfixed_windows_warning": unfixed_windows,
         "total_elapsed_sec": elapsed,
     }
     atomic_write_json(out_dir / "step4_metrics.json", metrics)
@@ -1349,10 +1662,11 @@ def build_agent_handoff_prompt(
             f"Execute Step 4 High-Precision OMR (Weak-Model Precision Profile) and Step 5 MusicXML synthesis for {target_desc}. "
             f"**Follow ONLY the exact 4 steps below mechanically — ZERO improvisation or extra actions:**\n\n"
             f"[STRICTLY FORBIDDEN — DO NONE OF THESE]\n"
+            f"- **BLIND-CLIENT / NO-VISION EARLY STOP**: On the very first image you open, check whether your image viewer tool actually exposes visual image pixels. If the tool returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image content — or your active model lacks native image vision — **STOP IMMEDIATELY**; do NOT guess notes from filenames or musical memory, and tell the user this desktop client cannot view score images.\n"
             f"- NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool to search scores or titles (100% of notes must come from the local engraved images).\n"
             f"- NEVER write Python/PIL image-cropping scripts, custom validators, or benchmark scripts (this profile already slices dense bars into crisp 1-2 bar zoomed images, and `save`/`compile` run all checks).\n"
             f"- NEVER edit or read any `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories (every exact file path is inside `manifest.json`; leftover files in `agent_windows/` from other profiles are ignored automatically by `compile`).\n"
-            f"- Parallel subagent rule: if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each); if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**\n\n"
+            f"- Parallel subagent rule: if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each) if supported (otherwise run sequentially); if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**\n\n"
             f"[ONLY ALLOWED 4 STEPS]\n"
             f"1. **Read the concise cheat-sheet ONLY**: Read `{skill_path}` and `{read_skill_path}` (includes 4 single-line JSON templates; do NOT read the long standard spec).\n"
             f"2. **Prepare zoomed window manifest**: From `{PROJECT_ROOT}`, set `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`, and run:\n"
@@ -1360,10 +1674,10 @@ def build_agent_handoff_prompt(
             f"   Read the generated `manifest.json` directly.\n"
             f"3. **Strict 1-window-at-a-time pipeline (view 1 window -> immediately `save` it; NEVER batch-open all images upfront and NEVER abort mid-run)**:\n"
             f"   - Skip already-saved windows. For each pending window, read ONLY its `prompt_path` (check the Per-Bar Mark Radar and high key-signature alerts), `zoom_clean_path` (PRIMARY ground truth), and `anchored_path` (colored staff-line guide). Do NOT pre-open later windows.\n"
-            f"   - Critical notation rules: MusicXML `8va` (1 octave higher) MUST use `\"shift_type\":\"down\"`, `8vb` (1 octave lower) uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"`; for guitar/bass rhythmic slash strums with no printed fret digits, set `\"notehead\":\"slash\"` and OMIT `string`/`fret`.\n"
+            f"   - Critical notation rules: MusicXML `8va` (1 octave higher) MUST use `\"shift_type\":\"down\"`, `8vb` (1 octave lower) uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues); NEVER invent an unprinted time signature (e.g. `5/4`, `6/4`) to absorb miscounted subdivisions — recount in the printed meter; for guitar/bass rhythmic slash strums with no printed fret digits, set `\"notehead\":\"slash\"` and OMIT `string`/`fret`.\n"
             f"   - Write **compact single-line JSON** (no indentation/newlines) to a unique temp file and run:\n"
             f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} <unit_key> <window_file> <tmp_json_path>`\n'
-            f"   - Inspect `needs_fix`, `octave_shift_check`, `mark_omission_alerts`, and `echo_summary`: if any error or genuine omission is flagged, re-check `zoom_clean_path` and re-save (max 2 retries per window). If a minor beat warning remains after 2 retries, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
+            f"   - Inspect `needs_fix`, `octave_shift_check`, `meter_change_check`, `mark_omission_alerts`, and `echo_summary`: if any error or genuine omission is flagged, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER ignore `needs_fix: true` on try 1 or `compile` will block). If a minor beat warning remains after retrying, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
             f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then immediately run (even if 1-2 windows still carry a minor residual beat warning, `compile` auto-balances beats):\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile{rd_flag}{pg_flag}`\n'
             f"   Report beat exact rate, DTD violations, `integrity_audit`, any residual bar warnings, and exported file paths (auto-synced to http://127.0.0.1:8000 Tab 5).{reply_lang_line}"
@@ -1375,10 +1689,11 @@ def build_agent_handoff_prompt(
         f"Execute Step 4 High-Preset 5-Layer OMR and Step 5 MusicXML synthesis for {target_desc}. "
         f"**Follow ONLY the exact 4 steps below — ZERO improvisation or extra actions:**\n\n"
         f"[STRICTLY FORBIDDEN — DO NONE OF THESE]\n"
+        f"- **BLIND-CLIENT / NO-VISION EARLY STOP**: On the very first image you open, check whether your image viewer tool actually exposes visual image pixels. If the tool returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image content — or your active model lacks native image vision — **STOP IMMEDIATELY**; do NOT guess notes from filenames or musical memory, and tell the user this desktop client cannot view score images.\n"
         f"- NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool to search scores or titles (100% of notes must come from the local engraved images).\n"
         f"- NEVER write Python/PIL image-cropping scripts, custom validators, or benchmark scripts (`zoom_clean_path` is already zoomed, and `save`/`compile` run complete verification).\n"
         f"- NEVER edit or read any `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories (every exact file path is inside `manifest.json`).\n"
-        f"- Parallel subagent rule (Strong Model): if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages); if `9-20`, spawn **3-5 parallel subagents**; if `> 20`, spawn **4-6 parallel subagents**. **NEVER spawn a review-only subagent.**\n\n"
+        f"- Parallel subagent rule (Strong Model): if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); if `9-20`, spawn **3-5 parallel subagents**; if `> 20`, spawn **4-6 parallel subagents**. **NEVER spawn a review-only subagent.**\n\n"
         f"[ONLY ALLOWED 4 STEPS]\n"
         f"1. **Read the spec**: Read `{skill_path}` and `{read_skill_path}` in full.\n"
         f"2. **Prepare window manifest**: From `{PROJECT_ROOT}`, set `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`, and run:\n"
@@ -1386,10 +1701,10 @@ def build_agent_handoff_prompt(
         f"   Read the generated `manifest.json` directly.\n"
         f"3. **Strict 1-window-at-a-time pipeline (view 1 window -> immediately `save` it; NEVER batch-open all images upfront and NEVER abort mid-run)**:\n"
         f"   - For each pending window, read ONLY its `prompt_path`, `zoom_clean_path` (zoomed original engraving — PRIMARY ground truth), and `anchored_path` (5-color staff-line guide + Copista anchors). Do NOT pre-open later windows, and NEVER blindly copy Copista anchors.\n"
-        f"   - Critical notation rules: MusicXML `8va` (1 octave higher) MUST use `\"shift_type\":\"down\"`, `8vb` (1 octave lower) uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"`; for guitar/bass rhythmic slash strums with no printed fret digits, set `\"notehead\":\"slash\"` and OMIT `string`/`fret`.\n"
+        f"   - Critical notation rules: MusicXML `8va` (1 octave higher) MUST use `\"shift_type\":\"down\"`, `8vb` (1 octave lower) uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues); NEVER invent an unprinted time signature (e.g. `5/4`, `6/4`) to absorb miscounted subdivisions — recount in the printed meter; for guitar/bass rhythmic slash strums with no printed fret digits, set `\"notehead\":\"slash\"` and OMIT `string`/`fret`.\n"
         f"   - Write **compact single-line JSON** (no indentation/newlines) to a unique temp file and run:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} <unit_key> <window_file> <tmp_json_path>`\n'
-        f"   - Inspect `needs_fix` (and `octave_shift_check` if present): if `true`, re-check `zoom_clean_path` and re-save (max 2 retries per window). If a minor beat warning remains after 2 retries, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
+        f"   - Inspect `needs_fix` (and `octave_shift_check` / `meter_change_check` if present): if `true`, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER skip retrying a `needs_fix: true` window or `compile` will block). If a minor beat warning remains after retrying, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
         f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then immediately run (even if 1-2 windows still carry a minor residual beat warning, `compile` auto-balances beats):\n"
         f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile{rd_flag}{pg_flag}`\n'
         f"   Report beat exact rate, DTD violations, `integrity_audit`, any residual bar warnings, and exported file paths (auto-synced to http://127.0.0.1:8000 Tab 5).{reply_lang_line}"
@@ -1511,17 +1826,34 @@ def _summarize_step3_triage(out_dir: Path, layout: dict[str, Any]) -> dict[str, 
             barline_suspect_pages.append(pno)
         flagged_units: list[dict[str, Any]] = []
         for u in (p.get("units") or []):
-            doubts = [
+            raw_doubts = [
                 d for d in (u.get("doubts") or [])
                 if isinstance(d, dict) and str(d.get("severity") or "") in ("critical", "warning")
             ]
-            if not doubts:
+            if not raw_doubts:
                 continue
-            for d in doubts:
+            doubts: list[dict[str, Any]] = []
+            for d in raw_doubts:
                 if d.get("severity") == "critical":
                     crit_n += 1
                 else:
                     warn_n += 1
+                d_copy = dict(d)
+                df = str(d_copy.get("detail_file") or "").strip()
+                if df:
+                    resolved_dp = ""
+                    for cand_dir in (
+                        out_dir / "step3_crops" / "doubts",
+                        out_dir / "step3_crops" / "ghost",
+                        out_dir / "step3_crops" / "details",
+                        out_dir / "step3_crops",
+                    ):
+                        cp = cand_dir / df
+                        if cp.is_file():
+                            resolved_dp = str(cp)
+                            break
+                    d_copy["detail_image"] = resolved_dp
+                doubts.append(d_copy)
             ghost_f = str(u.get("ghost_file") or "")
             ghost_p = out_dir / "step3_crops" / "ghost" / ghost_f if ghost_f else None
             flagged_units.append({
@@ -1541,10 +1873,13 @@ def _summarize_step3_triage(out_dir: Path, layout: dict[str, Any]) -> dict[str, 
             "units_count": len(p.get("units") or []),
             "flagged_units": flagged_units,
         })
+    total_units = int(layout.get("total_units") or 0)
+    if total_units <= 0:
+        total_units = sum(int(pg.get("units_count") or 0) for pg in pages_out)
     return {
         "ok": True,
         "run_dir": str(out_dir),
-        "total_units": int(layout.get("total_units") or 0),
+        "total_units": total_units,
         "critical_doubts": crit_n,
         "warning_doubts": warn_n,
         "barline_suspect_pages": barline_suspect_pages,
@@ -2001,6 +2336,7 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
         raise FileNotFoundError(f"step3_page_layout.json not found in {run_dir}; run step3-slice first")
     layout = json.loads(layout_path.read_text(encoding="utf-8"))
 
+    applied_unit_overrides = 0
     for uo in (patch.get("unit_overrides") or []):
         if not isinstance(uo, dict):
             continue
@@ -2013,6 +2349,8 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
             ops=uo.get("ops"),
             reset=bool(uo.get("reset", False)),
         )
+        applied_unit_overrides += 1
+    applied_barline_overrides = 0
     for bo in (patch.get("barline_overrides") or []):
         if not isinstance(bo, dict):
             continue
@@ -2023,6 +2361,8 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
             reset=bool(bo.get("reset", False)),
             source="ai",
         )
+        applied_barline_overrides += 1
+    applied_skip_false_positives = 0
     for sp in (patch.get("skip_false_positives") or []):
         if not isinstance(sp, dict):
             continue
@@ -2033,6 +2373,7 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
             unit_idx=int(sp["unit_idx"]) if sp.get("unit_idx") is not None else None,
             skip_barline_suspect=bool(sp.get("skip_barline_suspect", False)),
         )
+        applied_skip_false_positives += 1
 
     # Hard anti-stall guard: Step 3 AI error correction runs AT MOST 1 pass.
     # If any doubts/barline suspects still remain after this single pass, auto-skip them so Step 4 starts immediately.
@@ -2047,6 +2388,12 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
     out = _summarize_step3_triage(run_dir, layout)
     out["needs_triage"] = False if auto_skipped else out["needs_triage"]
     out["auto_skipped_remaining"] = auto_skipped
+    out["applied_unit_overrides"] = applied_unit_overrides
+    out["applied_barline_overrides"] = applied_barline_overrides
+    out["applied_skip_false_positives"] = applied_skip_false_positives
+    out["applied_overrides_count"] = (
+        applied_unit_overrides + applied_barline_overrides + applied_skip_false_positives
+    )
     out["proceed_to_step4"] = True
     return out
 
@@ -2083,7 +2430,7 @@ def build_agent_full_pipeline_prompt(
         read_skill_path = PROJECT_ROOT / "app" / "step4_omr" / "prompts" / "step4_read_skill_precision.md"
         profile_label = "Weak-Model High-Precision Profile (1-2 bar zoomed windows)"
         sub_rule = (
-            "if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each); "
+            "if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each) if supported (otherwise run sequentially); "
             "if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each). **NEVER spawn a review-only subagent.**"
         )
     else:
@@ -2091,7 +2438,7 @@ def build_agent_full_pipeline_prompt(
         read_skill_path = PROJECT_ROOT / "app" / "step4_omr" / "prompts" / "step4_read_skill.md"
         profile_label = "Strong-Model Standard High Profile (4-5 bar windows, High Parallelism)"
         sub_rule = (
-            "if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages); "
+            "if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); "
             "if `9-20`, spawn **3-5 parallel subagents**; if `> 20`, spawn **4-6 parallel subagents**. **NEVER spawn a review-only subagent.**"
         )
 
@@ -2108,6 +2455,7 @@ def build_agent_full_pipeline_prompt(
         f"**Follow ONLY the exact 5 steps below mechanically — ZERO improvisation, ZERO API calls, NEVER stall in loops:**\n\n"
         f"[STRICTLY FORBIDDEN & ANTI-STALL GUARANTEES]\n"
         f"- **ZERO API KEY**: The user has NO external LLM API configured. NEVER ask for an API key or call any external LLM endpoint; all local geometry, slicing, verification, and MusicXML synthesis run via local CLI while YOU act as the vision AI.\n"
+        f"- **BLIND-CLIENT / NO-VISION EARLY STOP**: Before making ANY visual judgment in Step 2b/3/4, check the very first image returned by your image viewer tool. If the tool returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image pixels — or if your active model lacks native image vision — **STOP IMMEDIATELY**. Do NOT proceed to Step 2b/3/4/5, NEVER guess instruments, corridor decisions, or notes from filenames or musical memory, and tell the user this desktop client cannot view score images (recommend switching to a multimodal vision client or using API mode in NoteLens).\n"
         f"- **NON-SHEET-MUSIC EARLY STOP**: If the user's input file is NOT sheet music (e.g., regular photo, app/game screenshot, plain text document, table, cover/preface only, blank page, or lyrics/chords without printed music staves), **STOP IMMEDIATELY** — do NOT invent instruments, do NOT run Steps 3/4/5, and briefly tell the user what the file actually is and ask for a sheet-music PDF/image.\n"
         f"- **HARD ANTI-STALL RULE**: Step 2 AI Conflict Verification runs **AT MOST 1 PASS** (the 2nd `step2-apply` automatically skips any leftover conflicts — immediately advance to Step 3). Step 3 AI Error Correction runs **AT MOST 1 PASS** (`step3-fix` automatically skips any leftover doubts/barline suspects — immediately advance to Step 4). NEVER loop on Step 2 or Step 3.\n"
         f"- NEVER call `WebSearch`, `WebFetch`, or any internet/browser tool (100% of instruments and notes must come from the local engraved images).\n"
@@ -2126,7 +2474,7 @@ def build_agent_full_pipeline_prompt(
         f"   - **Single-Pass AI Verification (MAX 1 PASS)**: If `needs_verify` is `true` (`conflict_count > 0`), inspect the flagged page(s) ONCE, apply any fixes via one second `step2-apply` call (which automatically skips any residual conflicts and sets `proceed_to_step3: true`), then IMMEDIATELY move to Step 3 — NEVER run a 3rd Step 2 pass.{band_rescue_note}\n"
         f"3. **Step 3 — Slice & Single-Pass AI Error Correction (MAX 1 PASS)**:\n"
         f'   Run: `"{py_cmd}" -X utf8 -m app.agent_step4_cli step3-slice --run-dir "<run_dir>"`\n'
-        f"   - **Single-Pass AI Error Correction**: If `needs_triage` is `true` (`critical_doubts > 0`, `warning_doubts > 0`, or `barline_suspect_pages` non-empty), inspect the flagged `grid_image` / `ghost_image` ONCE, write a compact JSON patch (`unit_overrides` / `barline_overrides` / `skip_false_positives`), and run `step3-fix` ONCE:\n"
+        f"   - **Single-Pass AI Error Correction**: If `needs_triage` is `true` (`critical_doubts > 0`, `warning_doubts > 0`, or `barline_suspect_pages` non-empty), inspect the flagged `grid_image` / `ghost_image` / `detail_image` ONCE, write a compact JSON patch (`unit_overrides` / `barline_overrides` / `skip_false_positives`), and run `step3-fix` ONCE:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli step3-fix --run-dir "<run_dir>" <step3_patch.json>`\n'
         f"   - `step3-fix` automatically skips any remaining doubts after that single pass (`proceed_to_step4: true`). IMMEDIATELY move to Step 4 — NEVER run `step3-fix` a second time.\n"
         f"4. **Step 4 — Prepare & Parallel Multi-Subagent OMR**:\n"
@@ -2135,7 +2483,7 @@ def build_agent_full_pipeline_prompt(
         f"   - Read `manifest_path`. Follow the Step 4 parallel subagent policy above (give each parallel subagent a disjoint slice of `manifest.json` windows, the spec paths, and the exact `save` command).\n"
         f"   - Inside EVERY worker (main or subagent), process **strictly 1 window at a time** (view `prompt_path`, `zoom_clean_path`, `anchored_path` -> write compact single-line JSON -> immediately run `save`; NEVER batch-open all images upfront and NEVER abort mid-run):\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save --run-dir "<run_dir>" <unit_key> <window_file> <tmp_json_path>`\n'
-        f"   - Critical notation rules: MusicXML `8va` MUST use `\"shift_type\":\"down\"`, `8vb` uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"`; guitar/bass rhythmic slash strums with no printed fret digits set `\"notehead\":\"slash\"` and OMIT `string`/`fret`. If `needs_fix` flags a real issue, re-check `zoom_clean_path` and re-save (max 2 retries per window; if a minor warning remains, keep best transcription and move on).\n"
+        f"   - Critical notation rules: MusicXML `8va` MUST use `\"shift_type\":\"down\"`, `8vb` uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues); NEVER invent an unprinted time signature (e.g. `5/4`, `6/4`) to absorb miscounted subdivisions — recount in the printed meter; guitar/bass rhythmic slash strums with no printed fret digits set `\"notehead\":\"slash\"` and OMIT `string`/`fret`. If `needs_fix` flags a real issue, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER skip retrying a `needs_fix: true` window or `compile` will block; if a minor warning remains after retrying, keep best transcription and move on).\n"
         f"5. **Step 5 — Compile & Auto-Sync into Web Software (Tab 5 Preview & Playback)**:\n"
         f"   - Run `status --run-dir \"<run_dir>\"` to confirm `pending_windows == 0`, then immediately run:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile --run-dir "<run_dir>"{pg_flag}`\n'
@@ -2194,6 +2542,11 @@ def main() -> None:
         action="store_true",
         help="Disable 5-language playback-term normalization into playable MusicXML notations",
     )
+    p_comp.add_argument(
+        "--allow-unfixed",
+        action="store_true",
+        help="Allow compile even when a window still has save_needs_fix=true on its 1st save attempt",
+    )
 
     p_prompt = sub.add_parser("prompt", help="Print the ready-to-paste universal desktop Agent handoff prompt")
     p_prompt.add_argument("--run-dir", default="", help="Optional run directory or run_id")
@@ -2245,6 +2598,7 @@ def main() -> None:
             pages=args.pages or None,
             agent_label=args.agent,
             normalize_playback_terms=not bool(args.no_normalize_playback_terms),
+            allow_unfixed=bool(args.allow_unfixed),
         )
     else:
         raise SystemExit(f"Unknown command: {args.cmd}")

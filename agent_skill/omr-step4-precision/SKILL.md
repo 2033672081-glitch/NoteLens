@@ -17,12 +17,15 @@ This profile is designed for **lightweight / weaker vision models**. Follow **ON
 5. Run `agent_step4_cli status` (confirm `pending_windows == 0`), run `agent_step4_cli compile` (even if 1–2 windows still carry a minor residual beat warning after 2 retries, proceed directly to compile), and report the result.
 
 **ABSOLUTELY FORBIDDEN (do NONE of these):**
-1. **NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool** to search scores or titles — 100% of notes must come strictly from the local engraved images.
-2. **NEVER write Python/PIL image-cropping scripts**, custom validators, or benchmark scripts — `prepare --profile precision` already slices ultra-dense bars into crisp 1-bar images and normal dense units into 1–2 bar zoomed windows.
-3. **NEVER edit or read `.py` source files** under `<PROJECT_ROOT>`, and **NEVER run `ls`/`grep`** to explore folders — every exact path is inside `manifest.json` (leftover files in `agent_windows/` from other profiles are ignored automatically by `compile`).
-4. **Strict subagent threshold**:
-   - If `pending_windows <= 12`: **NEVER spawn any subagent** — execute every window sequentially yourself and `compile`.
-   - If `pending_windows > 12` and your environment supports parallel subagents: relay in small batches of **2–3 subagents max** (6–8 windows each) until all windows finish, then `compile`. **NEVER spawn a review-only subagent.**
+1. **BLIND-CLIENT / NO-VISION EARLY STOP**: On the very first image you view, check whether your image viewer tool returns actual visible pixels. If it returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image content — or your active model lacks native vision — **STOP IMMEDIATELY**; NEVER guess notes from filenames or musical memory, and tell the user this desktop client cannot view score images.
+2. **NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool** to search scores or titles — 100% of notes must come strictly from the local engraved images.
+3. **NEVER write Python/PIL image-cropping scripts**, custom validators, or benchmark scripts — `prepare --profile precision` already slices ultra-dense bars into crisp 1-bar images and normal dense units into 1–2 bar zoomed windows.
+4. **NEVER edit or read `.py` source files** under `<PROJECT_ROOT>`, and **NEVER run `ls`/`grep`** to explore folders — every exact path is inside `manifest.json` (leftover files in `agent_windows/` from other profiles are ignored automatically by `compile`).
+5. **Parallel subagent rule (matches Handoff Prompt)**:
+   - If `pending_windows <= 4`: process every window directly in sequence.
+   - If `5–12`: spawn **2–3 parallel subagents** (3–4 windows each) if your environment supports parallel subagents (otherwise run sequentially).
+   - If `> 12`: spawn **3–5 parallel subagents** (4–6 windows each, relay batches until done).
+   - **NEVER spawn a review-only subagent.**
 
 ## Environment Setup
 
@@ -43,7 +46,7 @@ Always run Python commands from `<PROJECT_ROOT>` using the project's portable ru
 ### Stage 2 — Strict 1-Window-at-a-Time Pipeline (NEVER Batch-Open Images Upfront, NEVER Abort Early)
 Skip already-saved windows. For each pending window (**complete and `save` window N BEFORE opening window N+1**):
 1. Read `prompt_path` (pay attention to the **Per-Bar Mark Radar** and high key-signature alerts), view `zoom_clean_path` (**PRIMARY ground truth**) and `anchored_path` (colored staff-line guide).
-2. Verify beat totals per voice; obey **MusicXML `8va` polarity** (`8va` = `"shift_type":"down"`, `8vb` = `"shift_type":"up"`, end hook = `"stop"`) and **two-note alternating tremolo syntax** (beams between two notes/chords -> printed full-span `type` + `"tremolo":3,"tremolo_type":"start"/"stop"`, never two `"single"` tremolos); write **compact single-line JSON** following the 4 templates in the cheat-sheet to a unique temp file and run:
+2. Verify beat totals per voice (NEVER invent an unprinted time signature like `5/4` or `6/4` to absorb miscounted subdivisions — always recount in the printed meter); obey **MusicXML `8va` polarity** (`8va` = `"shift_type":"down"`, `8vb` = `"shift_type":"up"`, end hook = `"stop"`, and set `exit_state.octave_shift` if it genuinely continues across windows) and **two-note alternating tremolo syntax** (beams between two notes/chords -> printed full-span `type` + `"tremolo":3,"tremolo_type":"start"/"stop"`, never two `"single"` tremolos); write **compact single-line JSON** following the 4 templates in the cheat-sheet to a unique temp file and run:
    ```powershell
    python -X utf8 -m app.agent_step4_cli save --run-dir "<RUN_DIR>" <unit_key> <window_file> <tmp_json_path>
    ```

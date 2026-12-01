@@ -17,12 +17,16 @@ Use this skill when the user has finished Steps 1–3 in the local NoteLens work
 5. Run `agent_step4_cli status` (confirm `pending_windows == 0`), run `agent_step4_cli compile` (even if 1–2 windows still carry a minor beat warning after 2 retries, proceed to compile), and report the result.
 
 **ABSOLUTELY FORBIDDEN (do NONE of these):**
-1. **NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool** to look up scores, titles, or editions — 100% of notes must come strictly from the local engraved images.
-2. **NEVER write Python/PIL image-cropping scripts**, custom validation scripts, or benchmark scripts — `zoom_clean_path` & `anchored_path` are already zoomed, and `save` + `compile` already run complete verification.
-3. **NEVER edit or read `.py` source files** under `<PROJECT_ROOT>`, and **NEVER run `ls`/`grep`** to explore folders — every exact path is already inside `manifest.json` (leftover files from other profiles in `agent_windows/` are ignored automatically by `compile`).
-4. **Strict subagent rule**:
-   - If `pending_windows <= 12`: **NEVER spawn any subagent** — execute every window directly in sequence.
-   - If `pending_windows > 12` and you support parallel subagents: split disjoint pages across **2–4** subagents max (never 5+). **NEVER spawn a "review/verify-only" subagent.**
+1. **BLIND-CLIENT / NO-VISION EARLY STOP**: On the very first image you view, check whether your image viewer tool returns actual visible pixels. If it returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image content — or your active model lacks native vision — **STOP IMMEDIATELY**; NEVER guess notes from filenames or musical memory, and tell the user this desktop client cannot view score images.
+2. **NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool** to look up scores, titles, or editions — 100% of notes must come strictly from the local engraved images.
+3. **NEVER write Python/PIL image-cropping scripts**, custom validation scripts, or benchmark scripts — `zoom_clean_path` & `anchored_path` are already zoomed, and `save` + `compile` already run complete verification.
+4. **NEVER edit or read `.py` source files** under `<PROJECT_ROOT>`, and **NEVER run `ls`/`grep`** to explore folders — every exact path is already inside `manifest.json` (leftover files from other profiles in `agent_windows/` are ignored automatically by `compile`).
+5. **Parallel subagent rule (matches Handoff Prompt)**:
+   - If `pending_windows <= 3`: process every window directly in sequence.
+   - If `4–8`: spawn **2–3 parallel subagents** (disjoint units/pages) if your environment supports parallel subagents (otherwise run sequentially).
+   - If `9–20`: spawn **3–5 parallel subagents**.
+   - If `> 20`: spawn **4–6 parallel subagents**.
+   - **NEVER spawn a "review/verify-only" subagent.**
 
 ## Environment Setup
 
@@ -47,7 +51,8 @@ For **every** pending window in your assigned pages (**finish and `save` window 
 1. Read `prompt_path`, `zoom_clean_path` (**Image 1 — PRIMARY visual ground truth**), and `anchored_path` (**Image 2 — 5-color staff-line guide + Copista anchors**).
 2. Transcribe ALL `measures_expected` faithfully:
    - Trust `zoom_clean_path` over Copista 4a anchors whenever they disagree.
-   - **MusicXML `8va` polarity**: `8va` (sounds 1 octave HIGHER) = `"shift_type":"down"`; `8vb` (sounds 1 octave LOWER) = `"shift_type":"up"`; end hook = `"stop"`.
+   - **MusicXML `8va` polarity**: `8va` (sounds 1 octave HIGHER) = `"shift_type":"down"`; `8vb` (sounds 1 octave LOWER) = `"shift_type":"up"`; end hook = `"stop"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues into the next window).
+   - **Never invent unprinted time signatures**: If a bar's rhythm does not sum to the printed meter (e.g. `4/4`), recount the engraved subdivisions — NEVER fabricate a fake `5/4` or `6/4` time signature to make beats add up.
    - **Two-note alternating tremolos**: When tremolo beams bridge TWO alternating notes/chords, write BOTH at their printed full-span `type` (e.g. `"whole"` in 4/4) with `"tremolo":3,"tremolo_type":"start"` on the 1st and `"tremolo":3,"tremolo_type":"stop"` on the 2nd (compiler auto-halves duration 2:1; never split into two single-note tremolos).
    - For unpitched percussion (`is_unpitched: true`), omit `pitch`/`accidental`, use `unpitched_display` and exact `notehead`.
    - For guitar/bass TAB rhythmic slash strums with no printed fret digits, set `"notehead": "slash"` and **omit `string`/`fret`**.
