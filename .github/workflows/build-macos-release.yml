@@ -18,13 +18,11 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-14
+            runner: macos-15
             py_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz"
-            torch_pin: ""
           - arch: x64
             runner: macos-15-intel
             py_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-apple-darwin-install_only_stripped.tar.gz"
-            torch_pin: "torch==2.2.2 torchvision==0.17.2 numpy<2"
 
     runs-on: ${{ matrix.runner }}
     env:
@@ -82,15 +80,15 @@ jobs:
           "$PY" --version
 
           "$PY" -m pip install --no-cache-dir --upgrade pip
-          if [ -n "${{ matrix.torch_pin }}" ]; then
-            "$PY" -m pip install --no-cache-dir ${{ matrix.torch_pin }}
+          if [ "${{ matrix.arch }}" = "x64" ]; then
+            "$PY" -m pip install --no-cache-dir "torch==2.2.2" "torchvision==0.17.2" "numpy<2"
           fi
           "$PY" -m pip install --no-cache-dir -r requirements.txt
 
-          # Clean bytecode caches and any local file:// metadata
+          # Clean bytecode caches and any local file:// metadata (BSD/macOS find compatible)
           find "$STAGE/runtime" -type d -name "__pycache__" -prune -exec rm -rf {} +
           find "$STAGE/runtime" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
-          find "$STAGE/runtime" -type f -name "direct_url.json" -exec grep -l "file://" {} + | xargs -r rm -f || true
+          find "$STAGE/runtime" -type f -name "direct_url.json" -exec grep -q "file://" {} \; -delete || true
 
       - name: Create native NoteLens.app launcher with Retina .icns icon and .command fallback
         run: |
@@ -225,7 +223,7 @@ jobs:
           export PYTHONDONTWRITEBYTECODE=1
           export PYTHONPATH="$PWD:$PWD/vendor/copisteria/src"
 
-          "$PY" -B -X utf8 -c "
+          "$PY" -B -X utf8 - << 'PYEOF'
           import os, app.paths as P, app.i18n as I, app.server as S, copisteria, torch, cv2, fitz, rapidocr_onnxruntime
           assert os.path.isfile('vendor/copisteria/models/evidence-2m.pt')
           assert os.path.isfile('app/static/soundfonts/MuseScore_General_HQ.sf3')
@@ -233,7 +231,7 @@ jobs:
           assert str(out_root).startswith(os.getcwd()), f'Bad outputs root: {out_root}'
           f_zh = I.load_pil_font(20, 'zh-CN')
           print('MACOS_IMPORT_OK:', out_root, 'torch', torch.__version__, 'font', type(f_zh).__name__)
-          "
+          PYEOF
 
           # Live HTTP server smoke test on port 18000
           "$PY" -B -X utf8 -m uvicorn app.server:app --host 127.0.0.1 --port 18000 &
