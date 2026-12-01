@@ -1851,12 +1851,21 @@ def _load_badge_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         r"C:\Windows\Fonts\arialbd.ttf",
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ):
         if Path(fp).exists():
             try:
-                return ImageFont.truetype(fp, size=size)
+                return ImageFont.truetype(fp, size=size, index=0)
             except Exception:
-                pass
+                try:
+                    return ImageFont.truetype(fp, size=size)
+                except Exception:
+                    pass
     return ImageFont.load_default()
 
 
@@ -1868,6 +1877,12 @@ def _load_zh_font(size: int, *, bold: bool = True) -> ImageFont.FreeTypeFont | I
             r"C:\Windows\Fonts\Dengb.ttf",
             r"C:\Windows\Fonts\msyh.ttc",
             r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
         )
         if bold
         else (
@@ -1876,6 +1891,12 @@ def _load_zh_font(size: int, *, bold: bool = True) -> ImageFont.FreeTypeFont | I
             r"C:\Windows\Fonts\simhei.ttf",
             r"C:\Windows\Fonts\msyhbd.ttc",
             r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         )
     )
     for fp in candidates:

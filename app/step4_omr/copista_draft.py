@@ -77,7 +77,14 @@ def _ensure_copista_env() -> None:
 
 
 def _load_font(size: int) -> Any:
-    for fname in ("arial.ttf", "DejaVuSans.ttf", "consola.ttf"):
+    for fname in (
+        "arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "DejaVuSans.ttf",
+        "consola.ttf",
+    ):
         try:
             return ImageFont.truetype(fname, size)
         except Exception:

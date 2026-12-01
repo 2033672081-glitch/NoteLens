@@ -713,13 +713,23 @@ def _stack_batch_strip_images(
     total_h = sum(header_h + im.height + gap_h for _, im in loaded) - gap_h
     canvas = Image.new("RGB", (max_w, max(1, total_h)), (255, 255, 255))
     draw = ImageDraw.Draw(canvas)
-    try:
-        font = ImageFont.truetype("arialbd.ttf", 18)
-    except Exception:
+    font = None
+    for fname in (
+        "arialbd.ttf",
+        "arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "DejaVuSans.ttf",
+    ):
         try:
-            font = ImageFont.truetype("arial.ttf", 18)
+            font = ImageFont.truetype(fname, 18)
+            break
         except Exception:
-            font = ImageFont.load_default()
+            continue
+    if font is None:
+        font = ImageFont.load_default()
 
     y = 0
     for idx, (sp, im) in enumerate(loaded):
