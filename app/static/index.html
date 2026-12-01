@@ -728,6 +728,7 @@
             <div class="spi-foot">
               <button id="previewPolishToggleBtn" type="button" class="secondary spi-polish-btn"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg> 圈选错音与 AI 精修</button>
               <a id="mapDownloadBtn" class="dl-btn primary hidden" download="merged.musicxml"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> 导出 MusicXML 4.0 总谱</a>
+              <button id="exportPreviewMidiBtn" type="button" class="dl-btn secondary hidden" disabled><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg> 导出 MIDI (.mid)</button>
             </div>
           </aside>
         </div>
@@ -6188,6 +6189,11 @@
       playBtn.disabled = !hasScore;
       stopBtn.disabled = !hasScore || (!streamPlaying && previewCursorSec <= 0.01);
       if (exportBtn) exportBtn.disabled = !hasScore;
+      const midiBtn = $("exportPreviewMidiBtn");
+      if (midiBtn) {
+        midiBtn.classList.toggle("hidden", !hasScore);
+        midiBtn.disabled = !hasScore;
+      }
       markBtn.disabled = !hasScore;
       markBtn.classList.toggle("btn-mark-active", previewMarkMode);
       markBtn.textContent = previewMarkMode ? "✎ 标记模式（点击声部小节）" : "✎ 标记问题小节";
@@ -7369,6 +7375,50 @@
       }
     }
 
+    async function exportPreviewMidi() {
+      if (!previewScore) return;
+      const btn = $("exportPreviewMidiBtn");
+      if (!btn) return;
+      btn.disabled = true;
+      const prevHtml = btn.innerHTML;
+      btn.textContent = "正在导出 MIDI...";
+      try {
+        $("previewStatus").textContent = "正在生成标准 MIDI (.mid) 文件...";
+        const midiBytes = await previewScore.saveMidi(true, true);
+        if (!midiBytes || midiBytes.byteLength < 14) {
+          throw new Error("生成的 MIDI 数据为空");
+        }
+        const rawTitle = (
+          $("spPreviewTitle")?.textContent ||
+          $("activeTaskBar")?.textContent ||
+          ""
+        ).trim();
+        const cleanedTitle = rawTitle
+          .replace(/\[[^\]]*\]\s*$/, "")
+          .replace(/[\\/:*?"<>|]/g, "_")
+          .trim();
+        const baseName = cleanedTitle && cleanedTitle !== "未载入乐谱"
+          ? cleanedTitle
+          : (previewLoadedJobId || "NoteLens_score");
+        const blob = new Blob([midiBytes], { type: "audio/midi" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${baseName}.mid`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        const kb = (midiBytes.byteLength / 1024).toFixed(1);
+        $("previewStatus").textContent = `MIDI 导出完成（${baseName}.mid · ${kb} KB）。`;
+      } catch (err) {
+        $("previewStatus").textContent = `MIDI 导出失败: ${err?.message || err}`;
+      } finally {
+        btn.innerHTML = prevHtml;
+        btn.disabled = !previewScore;
+      }
+    }
+
     function seekCursorToClientX(clientX) {
       const wrap = $("previewSvgWrap");
       const rect = wrap.getBoundingClientRect();
@@ -7730,6 +7780,7 @@
       }
     });
     if ($("exportPreviewWavBtn")) $("exportPreviewWavBtn").addEventListener("click", exportPreviewWav);
+    if ($("exportPreviewMidiBtn")) $("exportPreviewMidiBtn").addEventListener("click", exportPreviewMidi);
     window.addEventListener("keydown", (e) => {
       if (e.code !== "Space") return;
       if ($("tabPreview").classList.contains("hidden")) return;

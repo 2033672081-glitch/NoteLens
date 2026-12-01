@@ -838,5 +838,7 @@
     "请选用多模态识图能力强的模型（演示中使用的是 Gemini 4 Neon），以保证复杂乐谱的识别精度": "Usa un modello multimodale avanzato per la visione (la demo usa Gemini 4 Neon) per garantire precisione sugli spartiti complessi",
     "请将口令交给多模态识图能力强的 Agent 模型执行（演示中使用的是 Gemini 4 Neon），弱模型容易遗漏密集音符与记号": "Affida questo prompt a un Agent multimodale potente (la demo usa Gemini 4 Neon); i modelli deboli possono saltare note e segni fitti",
     "纯本地离线模式未接入外部 AI 辅助，面对密集或复杂乐谱时无法达到精确的转录效果，请注意核对": "La modalità solo locale non usa IA esterna e non può raggiungere una trascrizione precisa su spartiti complessi: verifica sempre il risultato"
-  }
+  },
+  "导出 MIDI (.mid)": "Esporta MIDI (.mid)",
+  "正在导出 MIDI...": "Esportazione MIDI..."
 }

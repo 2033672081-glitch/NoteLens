@@ -844,5 +844,7 @@
     "生成 / 重算切片": "Generar / recalcular recortes",
     "纯本地": "Local sin conexión",
     "纯本地生成": "Generar en local"
-  }
+  },
+  "导出 MIDI (.mid)": "Exportar MIDI (.mid)",
+  "正在导出 MIDI...": "Exportando MIDI..."
 }

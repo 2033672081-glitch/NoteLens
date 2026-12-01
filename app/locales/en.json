@@ -1240,5 +1240,7 @@
     "生成 / 重算切片": "Build / Rebuild Slices",
     "纯本地": "Local Offline",
     "纯本地生成": "Generate Locally"
-  }
+  },
+  "导出 MIDI (.mid)": "Export MIDI (.mid)",
+  "正在导出 MIDI...": "Exporting MIDI..."
 }
