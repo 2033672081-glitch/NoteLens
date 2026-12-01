@@ -115,7 +115,11 @@ Runs on **CPU-only** computers (no NVIDIA GPU needed).
 
 Download **`NoteLens-v1.0.0-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`**.
 
-Includes the embedded Python 3.12 CPU runtime, `Copista` local anchor weights, and the `MuseScore_General_HQ.sf3` offline SoundFont. No Python installation needed.
+### macOS Apple Silicon (M1–M4) Portable Build (Ready to Run)
+
+Download **`NoteLens-v1.0.0-macos-arm64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), unzip, and double-click **`NoteLens.app`** (or `启动NoteLens.command` to view live logs). On first launch, if macOS Gatekeeper warns about an unsigned open-source app, right-click `NoteLens.app` → **Open** (or run `xattr -cr NoteLens` in Terminal).
+
+Both portable builds include an embedded Python 3.12 runtime, `Copista` local anchor weights, and the `MuseScore_General_HQ.sf3` offline SoundFont — no Python installation needed.
 
 ### macOS / Linux (From Source, Python 3.11+)
 

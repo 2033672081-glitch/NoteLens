@@ -66,9 +66,12 @@ NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線�
 
 ## クイックスタート（CPU のみで動作）
 
-### Windows ポータブル版（おすすめ・Python 不要）
+### Windows / macOS（Apple Silicon M1–M4）ポータブル版（おすすめ・Python 不要）
 
-[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) から **`NoteLens-v1.0.0-win64-portable.zip`** をダウンロードし、解凍後 **`NoteLens.exe`** をダブルクリックして起動します（組み込み Python、`Copista` 学習済み重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）。
+[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) からお使いの OS 向け ZIP をダウンロードして解凍します（組み込み Python 3.12、`Copista` 学習済み重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）：
+
+- **Windows**：**`NoteLens-v1.0.0-win64-portable.zip`** → **`NoteLens.exe`** をダブルクリック
+- **macOS (M1–M4)**：**`NoteLens-v1.0.0-macos-arm64-portable.zip`** → **`NoteLens.app`** を右クリックして「開く」（初回のみ Gatekeeper 解除のため `xattr -cr NoteLens` も利用可）
 
 ### macOS / Linux（ソース実行・Python 3.11+）
 

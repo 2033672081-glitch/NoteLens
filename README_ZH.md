@@ -115,7 +115,11 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 
 前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.0-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可启动。
 
-便携包已内置独立 Python 3.12 CPU 运行环境、`Copista` 本地锚点权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
+### macOS Apple Silicon（M1–M4 芯片）免安装便携版（下载即用）
+
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.0-macos-arm64-portable.zip`**，解压后双击 **`NoteLens.app`**（或双击 `启动NoteLens.command` 查看实时日志）即可打开工作台。首次打开如遇 macOS 未签名弹窗提示，右键 `NoteLens.app` 点「打开」或在终端执行 `xattr -cr NoteLens` 解除隔离即可。
+
+以上两个平台的免安装便携包均已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
 
 ### macOS / Linux（源码运行，推荐 Python 3.11+）
 
