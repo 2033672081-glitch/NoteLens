@@ -1,0 +1,279 @@
+name: Build macOS Portable Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach macOS portable zips to"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-14
+            py_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz"
+            torch_pin: ""
+          - arch: x64
+            runner: macos-15-intel
+            py_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-apple-darwin-install_only_stripped.tar.gz"
+            torch_pin: "torch==2.2.2 torchvision==0.17.2 numpy<2"
+
+    runs-on: ${{ matrix.runner }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'v1.0.0' }}
+
+    steps:
+      - name: Checkout NoteLens source
+        uses: actions/checkout@v4
+
+      - name: Stage clean NoteLens directory
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/stage/NoteLens"
+          rm -rf "$RUNNER_TEMP/stage"
+          mkdir -p "$STAGE"
+
+          # Copy all git-tracked source files cleanly (zero .git / personal files)
+          git ls-files -z | while IFS= read -r -d '' f; do
+            if [ -f "$f" ]; then
+              mkdir -p "$STAGE/$(dirname "$f")"
+              cp -p "$f" "$STAGE/$f"
+            fi
+          done
+          mkdir -p "$STAGE/outputs"
+          chmod +x "$STAGE/start.sh"
+
+      - name: Fetch Copista offline weights and SoundFont from Release
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/stage/NoteLens"
+          DL="$RUNNER_TEMP/assets_dl"
+          mkdir -p "$DL"
+          gh release download "$RELEASE_TAG" -p "NoteLens-*-win64-portable.zip" -D "$DL"
+          WIN_ZIP="$(ls "$DL"/NoteLens-*-win64-portable.zip | head -n 1)"
+
+          # Extract ONLY OS-independent Copista model weights and offline SoundFont
+          unzip -q -o "$WIN_ZIP" "NoteLens/vendor/copisteria/models/*" "NoteLens/app/static/soundfonts/MuseScore_General_HQ.sf3" -d "$RUNNER_TEMP/stage"
+          rm -rf "$DL"
+
+          ls -lh "$STAGE/vendor/copisteria/models/"
+          ls -lh "$STAGE/vendor/copisteria/models/small/"
+          ls -lh "$STAGE/app/static/soundfonts/MuseScore_General_HQ.sf3"
+
+      - name: Install relocatable Python 3.12 and native macOS dependencies
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/stage/NoteLens"
+          mkdir -p "$STAGE/runtime"
+          curl -fSL "${{ matrix.py_url }}" -o "$RUNNER_TEMP/python.tar.gz"
+          tar -xzf "$RUNNER_TEMP/python.tar.gz" -C "$STAGE/runtime"
+          rm -f "$RUNNER_TEMP/python.tar.gz"
+
+          PY="$STAGE/runtime/python/bin/python3"
+          "$PY" --version
+
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          if [ -n "${{ matrix.torch_pin }}" ]; then
+            "$PY" -m pip install --no-cache-dir ${{ matrix.torch_pin }}
+          fi
+          "$PY" -m pip install --no-cache-dir -r requirements.txt
+
+          # Clean bytecode caches and any local file:// metadata
+          find "$STAGE/runtime" -type d -name "__pycache__" -prune -exec rm -rf {} +
+          find "$STAGE/runtime" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
+          find "$STAGE/runtime" -type f -name "direct_url.json" -exec grep -l "file://" {} + | xargs -r rm -f || true
+
+      - name: Create native NoteLens.app launcher with Retina .icns icon and .command fallback
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/stage/NoteLens"
+          APP="$STAGE/NoteLens.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+          # Build real multi-resolution macOS .icns icon natively from app/static/notelens-icon-512.png
+          ICONSET="$RUNNER_TEMP/NoteLens.iconset"
+          mkdir -p "$ICONSET"
+          SRC_PNG="$STAGE/app/static/notelens-icon-512.png"
+          for sz in 16 32 64 128 256 512; do
+            sips -z $sz $sz "$SRC_PNG" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+          done
+          cp "$ICONSET/icon_32x32.png" "$ICONSET/icon_16x16@2x.png"
+          cp "$ICONSET/icon_64x64.png" "$ICONSET/icon_32x32@2x.png"
+          cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
+          cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
+          sips -z 1024 1024 "$SRC_PNG" --out "$ICONSET/icon_512x512@2x.png" >/dev/null
+          rm -f "$ICONSET/icon_64x64.png"
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/NoteLens.icns"
+          rm -rf "$ICONSET"
+
+          cat > "$APP/Contents/Info.plist" << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleDisplayName</key><string>NoteLens</string>
+            <key>CFBundleExecutable</key><string>NoteLens</string>
+            <key>CFBundleIconFile</key><string>NoteLens</string>
+            <key>CFBundleIdentifier</key><string>io.github.notelens.desktop</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>NoteLens</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>1.0.0</string>
+            <key>CFBundleVersion</key><string>1.0.0</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          cat > "$APP/Contents/MacOS/NoteLens" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+          APP_ROOT="$(cd "$BIN_DIR/../../.." && pwd)"
+          cd "$APP_ROOT"
+
+          HOST="${NOTELENS_HOST:-127.0.0.1}"
+          PORT="${NOTELENS_PORT:-8000}"
+          URL="http://${HOST}:${PORT}"
+
+          # If already running, simply focus browser
+          if curl -fsS --max-time 1 "$URL/" >/dev/null 2>&1; then
+            open "$URL"
+            exit 0
+          fi
+
+          mkdir -p "$APP_ROOT/outputs"
+          LOG_FILE="$APP_ROOT/outputs/notelens_macos.log"
+          export PYTHONUTF8=1
+          export PYTHONPATH="$APP_ROOT:$APP_ROOT/vendor/copisteria/src"
+          export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+
+          nohup "$APP_ROOT/runtime/python/bin/python3" -X utf8 -m uvicorn app.server:app --host "$HOST" --port "$PORT" >>"$LOG_FILE" 2>&1 </dev/null &
+
+          for _ in $(seq 1 60); do
+            if curl -fsS --max-time 1 "$URL/" >/dev/null 2>&1; then
+              open "$URL"
+              exit 0
+            fi
+            sleep 0.5
+          done
+
+          osascript -e "display dialog \"NoteLens 启动超时，请查看日志：$LOG_FILE\" buttons {\"OK\"} default button 1 with icon caution" || true
+          EOF
+          chmod +x "$APP/Contents/MacOS/NoteLens"
+
+          # Clickable Terminal fallback launcher (shows live logs and exits cleanly on window close)
+          cat > "$STAGE/启动NoteLens.command" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          APP_ROOT="$(cd "$(dirname "$0")" && pwd)"
+          cd "$APP_ROOT"
+          HOST="${NOTELENS_HOST:-127.0.0.1}"
+          PORT="${NOTELENS_PORT:-8000}"
+          export PYTHONUTF8=1
+          export PYTHONPATH="$APP_ROOT:$APP_ROOT/vendor/copisteria/src"
+          echo "Starting NoteLens at http://${HOST}:${PORT} ..."
+          (
+            for _ in $(seq 1 60); do
+              if curl -fsS --max-time 1 "http://${HOST}:${PORT}/" >/dev/null 2>&1; then
+                open "http://${HOST}:${PORT}"
+                break
+              fi
+              sleep 0.5
+            done
+          ) &
+          exec "$APP_ROOT/runtime/python/bin/python3" -X utf8 -m uvicorn app.server:app --host "$HOST" --port "$PORT"
+          EOF
+          chmod +x "$STAGE/启动NoteLens.command"
+
+          cat > "$STAGE/Mac首次打开必读.txt" << 'EOF'
+          NoteLens macOS 免安装便携版使用说明
+          ====================================
+
+          1. 解压后，直接双击「NoteLens.app」（或双击「启动NoteLens.command」在终端查看日志）即可启动，无需安装 Python。
+          2. 首次打开如果 macOS 提示「无法验证开发者 / 已损坏」：
+             - 方法 A：右键点击 NoteLens.app -> 选择「打开」-> 在弹窗中点「仍要打开」；
+             - 方法 B：打开终端，输入 `xattr -cr `（注意末尾有空格），把整个 NoteLens 文件夹拖进终端按回车，之后即可直接双击打开。
+          3. 启动后会自动在浏览器打开 http://127.0.0.1:8000 。
+          EOF
+
+          # Ad-hoc sign NoteLens.app for Apple Silicon compatibility
+          codesign --force --deep --sign - "$APP" || true
+
+      - name: Relocate and smoke-test bundle on real macOS (with Chinese + space path)
+        run: |
+          set -euo pipefail
+          TEST_PARENT="$RUNNER_TEMP/中文 测试目录"
+          rm -rf "$TEST_PARENT"
+          mkdir -p "$TEST_PARENT"
+          mv "$RUNNER_TEMP/stage/NoteLens" "$TEST_PARENT/NoteLens"
+          cd "$TEST_PARENT/NoteLens"
+
+          PY="$PWD/runtime/python/bin/python3"
+          export PYTHONUTF8=1
+          export PYTHONDONTWRITEBYTECODE=1
+          export PYTHONPATH="$PWD:$PWD/vendor/copisteria/src"
+
+          "$PY" -B -X utf8 -c "
+          import os, app.paths as P, app.i18n as I, app.server as S, copisteria, torch, cv2, fitz, rapidocr_onnxruntime
+          assert os.path.isfile('vendor/copisteria/models/evidence-2m.pt')
+          assert os.path.isfile('app/static/soundfonts/MuseScore_General_HQ.sf3')
+          out_root = P.get_outputs_root()
+          assert str(out_root).startswith(os.getcwd()), f'Bad outputs root: {out_root}'
+          f_zh = I.load_pil_font(20, 'zh-CN')
+          print('MACOS_IMPORT_OK:', out_root, 'torch', torch.__version__, 'font', type(f_zh).__name__)
+          "
+
+          # Live HTTP server smoke test on port 18000
+          "$PY" -B -X utf8 -m uvicorn app.server:app --host 127.0.0.1 --port 18000 &
+          SRV_PID=$!
+          OK=0
+          for _ in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:18000/" | grep -qi "NoteLens"; then
+              OK=1
+              break
+            fi
+            sleep 0.5
+          done
+          kill "$SRV_PID" 2>/dev/null || true
+          wait "$SRV_PID" 2>/dev/null || true
+          if [ "$OK" -ne 1 ]; then
+            echo "Live HTTP smoke test FAILED!"
+            exit 1
+          fi
+          echo "MACOS_LIVE_HTTP_200_OK"
+
+          # Keep outputs/ completely clean after smoke test
+          rm -rf "$PWD/outputs"
+          mkdir -p "$PWD/outputs"
+          mv "$TEST_PARENT/NoteLens" "$RUNNER_TEMP/stage/NoteLens"
+          rm -rf "$TEST_PARENT"
+
+      - name: Compress macOS portable ZIP and upload to Release
+        run: |
+          set -euo pipefail
+          ZIP_NAME="NoteLens-${RELEASE_TAG}-macos-${{ matrix.arch }}-portable.zip"
+          OUT_ZIP="$RUNNER_TEMP/$ZIP_NAME"
+          OUT_SHA="$RUNNER_TEMP/${ZIP_NAME}.sha256"
+
+          cd "$RUNNER_TEMP/stage"
+          # Preserve macOS symlinks (-y) and executable permissions cleanly
+          zip -r -y -q "$OUT_ZIP" NoteLens
+          shasum -a 256 "$OUT_ZIP" | awk -v name="$ZIP_NAME" '{print $1 "  " name}' > "$OUT_SHA"
+
+          ls -lh "$OUT_ZIP"
+          cat "$OUT_SHA"
+
+          gh release upload "$RELEASE_TAG" "$OUT_ZIP" "$OUT_SHA" --clobber
+          echo "UPLOADED_MACOS_RELEASE: $ZIP_NAME"
