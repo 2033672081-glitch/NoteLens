@@ -1,0 +1,85 @@
+name: Patch macOS Portable Release (Ubuntu Fast Path)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "Existing Release tag containing verified macOS arm64 portable zip"
+        required: true
+        default: "v1.0.1"
+      target_tag:
+        description: "Target Release tag to upload updated macOS arm64 portable zip to"
+        required: true
+        default: "v1.0.2"
+
+permissions:
+  contents: write
+
+jobs:
+  patch-macos:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BASE_TAG: ${{ inputs.base_tag }}
+      TARGET_TAG: ${{ inputs.target_tag }}
+
+    steps:
+      - name: Checkout latest NoteLens source
+        uses: actions/checkout@v4
+
+      - name: Download base macOS portable zip and patch pure-source updates (preserving NoteLens.app signature & POSIX perms)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/mac_patch"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+
+          BASE_ZIP="NoteLens-${BASE_TAG}-macos-arm64-portable.zip"
+          OUT_ZIP="NoteLens-${TARGET_TAG}-macos-arm64-portable.zip"
+
+          echo "Downloading $BASE_ZIP from release $BASE_TAG ..."
+          gh release download "$BASE_TAG" \
+            --repo "${{ github.repository }}" \
+            -p "$BASE_ZIP" \
+            -D "$WORK"
+
+          echo "Extracting with symlinks and POSIX permissions preserved ..."
+          unzip -q "$WORK/$BASE_ZIP" -d "$WORK/extracted"
+          STAGE="$WORK/extracted/NoteLens"
+          test -d "$STAGE/NoteLens.app"
+          test -f "$STAGE/runtime/python/bin/python3"
+
+          echo "Syncing pure-source files from HEAD (leaving runtime/ and signed NoteLens.app untouched) ..."
+          # Sync app/ source (preserve bundled soundfonts inside app/static/soundfonts)
+          rsync -a --exclude='static/soundfonts/' --exclude='__pycache__/' app/ "$STAGE/app/"
+          # Sync docs, READMEs, tests, agent_skill
+          cp -f README.md README_ZH.md README_JA.md "$STAGE/"
+          rsync -a --delete docs/ "$STAGE/docs/"
+          rsync -a --delete --exclude='__pycache__/' tests/ "$STAGE/tests/"
+          rsync -a --delete agent_skill/ "$STAGE/agent_skill/"
+          if [ -f start.sh ]; then
+            cp -f start.sh "$STAGE/start.sh"
+            chmod +x "$STAGE/start.sh"
+          fi
+
+          # Verify key v1.0.2 + launcher fixes are present inside staged directory
+          grep -q "exportPreviewMidiBtn" "$STAGE/app/static/index.html"
+          grep -q "_find_chromium_app_browser" "$STAGE/app/desktop_launcher.py"
+          test -f "$STAGE/app/static/soundfonts/MuseScore_General_HQ.sf3"
+          test -f "$STAGE/vendor/copisteria/models/evidence-2m.pt"
+          test -x "$STAGE/NoteLens.app/Contents/MacOS/NoteLens"
+          test -x "$STAGE/runtime/python/bin/python3"
+
+          echo "Repacking $OUT_ZIP with symlinks preserved (zip -qry) ..."
+          (cd "$WORK/extracted" && zip -qry "$WORK/$OUT_ZIP" NoteLens)
+          (cd "$WORK" && sha256sum "$OUT_ZIP" > "${OUT_ZIP}.sha256")
+          ls -lh "$WORK/$OUT_ZIP" "$WORK/${OUT_ZIP}.sha256"
+          cat "$WORK/${OUT_ZIP}.sha256"
+
+          echo "Uploading $OUT_ZIP and sha256 to Release $TARGET_TAG ..."
+          gh release upload "$TARGET_TAG" \
+            "$WORK/$OUT_ZIP" \
+            "$WORK/${OUT_ZIP}.sha256" \
+            --repo "${{ github.repository }}" \
+            --clobber
+          echo "DONE: uploaded $OUT_ZIP to $TARGET_TAG"
