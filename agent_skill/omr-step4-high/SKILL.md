@@ -1,0 +1,74 @@
+---
+name: omr-step4-high
+description: Execute Step 4 ('high' preset, dual-image 5-Layer OMR) and Step 5 full-score MusicXML synthesis on a locally prepared sheet-music run using any desktop Agent's native vision, file, and shell tools — zero external API key or MCP setup required.
+---
+
+# OMR Step 4 (`high` Preset) — Strict Zero-Improvisation Protocol
+
+Use this skill when the user has finished Steps 1–3 in the local NoteLens workbench (`http://127.0.0.1:8000`) and wants you to transcribe the score into MusicXML 4.0 at `high` precision.
+
+## Strict Execution Contract (Follow ONLY These Actions — ZERO Improvisation)
+
+**ALLOWED actions (the ONLY 5 things you may do):**
+1. Read this `SKILL.md` and `<PROJECT_ROOT>\app\step4_omr\prompts\step4_read_skill.md`.
+2. Run `agent_step4_cli prepare` and read `manifest.json`.
+3. For each pending window, read ONLY `prompt_path`, `zoom_clean_path`, and `anchored_path`.
+4. Write compact single-line JSON to a unique temp file and run `agent_step4_cli save` (re-check and re-save ONLY if `needs_fix == true` or `octave_shift_check` flags a polarity error).
+5. Run `agent_step4_cli status` (confirm `pending_windows == 0`), run `agent_step4_cli compile` (even if 1–2 windows still carry a minor beat warning after 2 retries, proceed to compile), and report the result.
+
+**ABSOLUTELY FORBIDDEN (do NONE of these):**
+1. **NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool** to look up scores, titles, or editions — 100% of notes must come strictly from the local engraved images.
+2. **NEVER write Python/PIL image-cropping scripts**, custom validation scripts, or benchmark scripts — `zoom_clean_path` & `anchored_path` are already zoomed, and `save` + `compile` already run complete verification.
+3. **NEVER edit or read `.py` source files** under `<PROJECT_ROOT>`, and **NEVER run `ls`/`grep`** to explore folders — every exact path is already inside `manifest.json` (leftover files from other profiles in `agent_windows/` are ignored automatically by `compile`).
+4. **Strict subagent rule**:
+   - If `pending_windows <= 12`: **NEVER spawn any subagent** — execute every window directly in sequence.
+   - If `pending_windows > 12` and you support parallel subagents: split disjoint pages across **2–4** subagents max (never 5+). **NEVER spawn a "review/verify-only" subagent.**
+
+## Environment Setup
+
+Always run Python commands with the project's portable runtime (from the project root `<PROJECT_ROOT>` specified in the user's handoff prompt):
+- Python executable: `<PROJECT_ROOT>\runtime\python\python.exe`
+- Environment variables:
+  - `PYTHONUTF8=1`
+  - `PYTHONPATH=<PROJECT_ROOT>;<PROJECT_ROOT>\vendor\copisteria\src`
+
+## Exact 4-Stage Workflow
+
+### Stage 1 — Prepare Windows (`$0` Local Step 4a)
+1. Read `<PROJECT_ROOT>\app\step4_omr\prompts\step4_read_skill.md` in full.
+2. Run:
+   ```powershell
+   python -X utf8 -m app.agent_step4_cli prepare [--run-dir "<RUN_DIR>"] [--pages "<PAGES>"]
+   ```
+   Read `step4_omr/agent_tasks/manifest.json`.
+
+### Stage 2 — Transcribe Active Windows (Strict 1-Window-at-a-Time Pipeline)
+For **every** pending window in your assigned pages (**finish and `save` window N BEFORE opening window N+1 — NEVER batch-view all window images upfront and NEVER stop mid-run without saving**):
+1. Read `prompt_path`, `zoom_clean_path` (**Image 1 — PRIMARY visual ground truth**), and `anchored_path` (**Image 2 — 5-color staff-line guide + Copista anchors**).
+2. Transcribe ALL `measures_expected` faithfully:
+   - Trust `zoom_clean_path` over Copista 4a anchors whenever they disagree.
+   - **MusicXML `8va` polarity**: `8va` (sounds 1 octave HIGHER) = `"shift_type":"down"`; `8vb` (sounds 1 octave LOWER) = `"shift_type":"up"`; end hook = `"stop"`.
+   - **Two-note alternating tremolos**: When tremolo beams bridge TWO alternating notes/chords, write BOTH at their printed full-span `type` (e.g. `"whole"` in 4/4) with `"tremolo":3,"tremolo_type":"start"` on the 1st and `"tremolo":3,"tremolo_type":"stop"` on the 2nd (compiler auto-halves duration 2:1; never split into two single-note tremolos).
+   - For unpitched percussion (`is_unpitched: true`), omit `pitch`/`accidental`, use `unpitched_display` and exact `notehead`.
+   - For guitar/bass TAB rhythmic slash strums with no printed fret digits, set `"notehead": "slash"` and **omit `string`/`fret`**.
+   - Include active key-signature sharps/flats in written `pitch`; set `accidental` only for printed symbols.
+   - On the final bar of the piece, set `"right_barline": "light-heavy"` if engraved.
+3. Write **compact single-line JSON** `{"measures":[...],"exit_state":{...}}` to a unique temp file and run:
+   ```powershell
+   python -X utf8 -m app.agent_step4_cli save --run-dir "<RUN_DIR>" <unit_key> <window_file> <tmp_json_path>
+   ```
+4. **Immediate Self-Check**: Inspect `needs_fix` (and `octave_shift_check` / `tremolo_check` if present). If `needs_fix == true`, re-read `zoom_clean_path`, fix the flagged issues, and re-run `save` (max 2 retries per window). If a minor beat warning still remains after 2 retries, **NEVER abort or stop early** — keep your best transcription, move on to the next window, and report any residual bar warnings at the end.
+
+### Stage 3 — Verify 100% Completion
+Run:
+```powershell
+python -X utf8 -m app.agent_step4_cli status --run-dir "<RUN_DIR>"
+```
+Confirm `pending_windows == 0` (even if 1–2 windows still carry a residual beat warning after 2 retries, proceed directly to `compile` — the compiler auto-balances residual beats).
+
+### Stage 4 — Compile, Step 5 Full-Score Synthesis & Integrity Audit
+Run:
+```powershell
+python -X utf8 -m app.agent_step4_cli compile --run-dir "<RUN_DIR>" [--pages "<PAGES>"]
+```
+Report the summary metrics (`step4c.after_exact_rate`, `step5.full_score`, `integrity_audit`) and exported paths back to the user (outputs sync automatically to Tab 5 at `http://127.0.0.1:8000`).

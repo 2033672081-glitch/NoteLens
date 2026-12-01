@@ -1,0 +1,44 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Local runtime & runtime outputs (contains user scores, API keys, OAuth tokens)
+outputs/
+runtime/
+.env
+.env.local
+*llm_config.json
+*camscanner_oauth.json
+*camscanner_tools_cache.json
+*.log
+
+# Personal workspace notes / machine-specific agent instructions
+AGENTS.md
+.impeccable/
+
+# Large model weights & SoundFonts (downloaded on demand or attached to Releases)
+vendor/copisteria/models/*.pt
+vendor/copisteria/models/*.onnx
+vendor/copisteria/models/small/
+app/static/soundfonts/*.sf3
+app/static/soundfonts/*.sf2
+
+# External third-party binaries & local Windows launcher builds
+vendor/audiveris/
+*.exe
+dist/
+build/
+
+# Temporary / debug artifacts
+tmp_*.png
+tmp_*.jpg
+tmp_*.json
+*.bak
+.DS_Store
+Thumbs.db

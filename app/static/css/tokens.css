@@ -1,0 +1,159 @@
+/* ==========================================================================
+   NoteLens · Spatial Glass OS (浮冰空间视窗) — Design Tokens
+   Single Source of Truth: Primitive -> Semantic -> Component
+   ========================================================================== */
+
+:root {
+  /* 1. Primitive Palette (Bright Glacier Mint & Silver-Mist Light Field) */
+  --sp-white: #ffffff;
+  --sp-ink-900: #102029;
+  --sp-ink-800: #1b313e;
+  --sp-ink-700: #294654;
+  --sp-ink-600: #3d5664;
+  --sp-ink-500: #4a6472;
+  --sp-ink-400: #556e7c;
+
+  --sp-teal-700: #09655d;
+  --sp-teal-600: #0b756c;
+  --sp-teal-500: #0d9488;
+  --sp-teal-400: #2dd4bf;
+  --sp-sky-400: #38bdf8;
+
+  --sp-ok: #0b7a57;
+  --sp-ok-soft: rgba(16, 185, 129, 0.13);
+  --sp-warn: #9a5b13;
+  --sp-warn-soft: rgba(245, 158, 11, 0.14);
+  --sp-danger: #b83232;
+  --sp-danger-soft: rgba(239, 68, 68, 0.12);
+
+  /* 2. Semantic Tokens (Compatible with existing JS inline var() references) */
+  --bg: #eaf3f5;
+  --surface: rgba(255, 255, 255, 0.76);
+  --subtle: rgba(240, 248, 250, 0.72);
+  --text: var(--sp-ink-900);
+  --muted: var(--sp-ink-500);
+  --border: rgba(20, 60, 76, 0.12);
+  --accent: var(--sp-teal-600);
+  --accent-hover: var(--sp-teal-700);
+  --accent-soft: rgba(13, 148, 136, 0.11);
+  --ok: var(--sp-ok);
+  --warn: var(--sp-warn);
+  --warn-soft: var(--sp-warn-soft);
+  --danger: var(--sp-danger);
+
+  /* 3. Spatial Acrylic Glass Material Tokens */
+  --glass-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.78) 0%, rgba(246, 251, 253, 0.48) 100%);
+  --glass-bg-strong: linear-gradient(155deg, rgba(255, 255, 255, 0.90) 0%, rgba(248, 252, 254, 0.72) 100%);
+  --glass-card-bg: rgba(255, 255, 255, 0.56);
+  --glass-card-hover: rgba(255, 255, 255, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.92);
+  --glass-hairline: rgba(20, 60, 76, 0.09);
+  --glass-blur: blur(30px) saturate(160%);
+  --glass-shadow:
+    0 24px 54px -20px rgba(24, 72, 92, 0.17),
+    0 4px 14px -4px rgba(24, 72, 92, 0.06),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98);
+  --glass-shadow-sm:
+    0 10px 26px -12px rgba(24, 72, 92, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+
+  --accent-grad: linear-gradient(135deg, #0b756c 0%, #095d56 100%);
+  --accent-shadow: 0 10px 24px -8px rgba(9, 93, 86, 0.44);
+
+  /* 4. Radii, Typography & Motion */
+  --radius-pane: 26px;
+  --radius-card: 16px;
+  --radius-ctrl: 12px;
+  --radius-pill: 999px;
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Browser Surface Theming (Craft Floor) */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: rgba(13, 148, 136, 0.22);
+  color: var(--sp-ink-900);
+}
+
+:focus-visible {
+  outline: 2px solid var(--sp-teal-500);
+  outline-offset: 2px;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  caret-color: var(--sp-teal-600);
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(760px 580px at 16% 18%, rgba(144, 232, 214, 0.46), transparent 62%),
+    radial-gradient(740px 540px at 86% 80%, rgba(162, 206, 255, 0.48), transparent 64%),
+    radial-gradient(560px 440px at 64% 12%, rgba(212, 236, 245, 0.65), transparent 62%),
+    linear-gradient(145deg, #eaf3f5 0%, #eef4f8 52%, #e8f2f3 100%);
+  background-attachment: fixed;
+  overflow: hidden;
+}
+
+/* Custom Scrollbars themed to Glacier Glass */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(20, 72, 88, 0.22) transparent;
+}
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(20, 72, 88, 0.20);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(13, 148, 136, 0.42);
+}
+
+.num,
+code,
+pre,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.dup-hidden {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
