@@ -4,53 +4,53 @@
 
 # NoteLens
 
-**オーケストラ総譜・古版楽譜・パイプオルガン・合唱・ロックバンド TAB まで、複雑な楽譜を高精度な MusicXML 4.0 へ変換するオープンソース OMR ワークベンチ。**
+**五線譜 PDF・楽譜画像から、64 ページのオーケストラ総譜やロックバンド TAB まで高精度な MusicXML 4.0 ＆ MIDI（`.mid`）へ変換するオープンソース OMR ワークベンチ。**
 
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.0.0](https://img.shields.io/badge/Release-v1.0.0_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
-[![MusicXML 4.0](https://img.shields.io/badge/Output-MusicXML_4.0-16191B.svg)](docs/examples/)
+[![Release v1.0.2](https://img.shields.io/badge/Release-v1.0.2_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多言語対応)
 
 </div>
 
 <p align="center">
-  <img src="docs/assets/hero-showcase.png" alt="NoteLens ストラヴィンスキー 春の祭典 1921 原譜と MusicXML 4.0 対照" width="100%" />
+  <img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="NoteLens シベリウス交響曲第5番 64ページ総譜と MusicXML 4.0 対照" width="100%" />
 </p>
 
 ## 特徴と処理パイプライン
 
 NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線追跡、移調楽器判定、小節線スライス、拍値整合性および MusicXML 4.0 DTD 検証）と**高性能マルチモーダル視覚モデル**（手持ちの VLM API またはデスクトップ AI エージェント連携）を組み合わせています。
 
-1. **古版スキャン前処理（任意）**：外部アプリ（CamScanner）連携により、黄ばみ・傾き・定規付きの古版スキャンを鮮明な白黒譜面へ整えます。
-2. **ローカル定軌・3 倍拡大スライス**：五線座標と小節線を正確に検出し、高倍率スライスを生成して視覚モデルへ渡します。
-3. **API 連携・マルチエージェント並列高速化**：OpenAI 互換・Gemini・Claude などの VLM API によるワンクリック実行に加え、外部デスクトップ AI エージェントによる**複数ページ同時並列処理**に対応し、クォータに応じて処理速度を数倍に引き上げられます。
-4. **並べて比較・光学ワイプ・オフライン再生**：原譜との並べて表示、光学ワイプ重ね合わせ検証、ローカル WebMscore によるクリック再生と `.wav` / パート譜書き出しを備えています。
+- **音楽情報を丸ごと再現**：音高・リズムだけでなく、スラー、強弱記号、アーティキュレーション、歌詞、音楽用語まで保持します。
+- **5 言語の演奏表記を自動標準化**：イタリア語・ドイツ語・フランス語・英語・ロシア語の表情記号や奏法指示を、MuseScore / Sibelius / Dorico / Cubase 共通の標準音楽用語へ自動変換します。
+- **ワンクリックで MusicXML 4.0 ＆ MIDI 書き出し（v1.0.2）**：ローカル WebMscore によりオフライン試聴、原譜との光学ワイプ比較に加え、標準 MusicXML 4.0、MIDI（`.mid`）、パート譜、`.wav` 書き出しに対応します。
+- **マルチエージェント並列高速化**：複数ページの総譜を扱う際、複数エージェントを並列起動して所要時間を数倍短縮できます。
 
 ---
 
-## 代表的な検証サンプル（紹介動画準拠・8 ジャンル）
+## 代表的な検証サンプル（紹介動画準拠・8 作品）
 
-以下は紹介動画で公開している代表的なテストサンプルです（**Gemini 4 Neon** 連携で変換、`docs/examples/` に全 8 曲の `.musicxml` を収録）。
+以下は紹介動画で公開している代表的なテストサンプルです（**Gemini 4 Neon** 連携で変換、`docs/examples/` に全作品の `.musicxml` を収録。シベリウスは **64 ページ全楽章**、ラヴェル《水の戯れ》は **13 ページ全曲**）。
 
 | # | ジャンル | 代表サンプル | 主な再現内容 | 検証結果 | サンプル |
 |---:|---|---|---|---|---|
-| 1 | **大編成オーケストラ総譜** | **ストラヴィンスキー**《春の祭典》（1921, P1–3） | 22 パート移調総譜、ファゴット・テノール記号、16 段交差木管・弦楽 | **858 / 858** パート小節一致・DTD 異常 **0** | [`.musicxml`](docs/examples/01_stravinsky_rite_of_spring_1921_p1-3.musicxml) |
-| 2 | **19 世紀初版（HD 補正）** | **ショパン**《バラード第 1 番 Op. 23》（1836, P1–2） | 黄ばみ・定規除去、6/4 ポリフォニー、18 連符カデンツァ・ペダル | **44 / 44** 小節・**946** 音符・**99** スラー | [`.musicxml`](docs/examples/02_chopin_ballade_no1_1836_p1-2.musicxml) |
+| 1 | **長編交響曲総譜（全楽章）** | **シベリウス**《交響曲第 5 番》第 1 楽章（**全 64 ページ**） | 21 パート移調総譜、12/8↔3/4 変拍子、中間 21 段全奏転調、16 分 53 秒連続変換 | **536 / 536** 小節・**21,050** 音符・**9.92 MB** | [`.musicxml`](docs/examples/00_sibelius_symphony5_mvt1_64p.musicxml) |
+| 2 | **大編成オーケストラ総譜** | **ストラヴィンスキー**《春の祭典》（1921, P1–3） | 22 パート移調総譜、ファゴット・テノール記号、16 段交差木管・弦楽、仏語記号標準化 | **858 / 858** パート小節一致・DTD 異常 **0** | [`.musicxml`](docs/examples/01_stravinsky_rite_of_spring_1921_p1-3.musicxml) |
 | 3 | **3 段パイプオルガン** | **J.S. バッハ**《トッカータとフーガ BWV 565》（P1–2） | 手鍵盤 2 段＋足鍵盤分離、装飾音・フェルマータ・途中音部記号変更 | **44 / 44** パート小節・**811** 音符・DTD 異常 **0** | [`.musicxml`](docs/examples/03_bach_toccata_fugue_bwv565_p1-2.musicxml) |
 | 4 | **無伴奏ヴァイオリン複声** | **エルンスト**《夏の名残のばら》（P2–3） | 単段 2 声部ポリフォニー、左手ピッツィカート（`+`）、フラジオレット | **44** 小節・**662** 音符・**131** スラー | [`.musicxml`](docs/examples/04_ernst_last_rose_of_summer_p2-3.musicxml) |
 | 5 | **SATB 混声合唱＋歌詞** | **モーツァルト**《レクイエム：怒りの日 K. 626》（P13–14） | 混声 4 部＋ピアノ伴奏、ラテン語シラブル歌詞とハイフン結合 | **95 / 95** パート小節・**860** 音符・**5** パート | [`.musicxml`](docs/examples/05_mozart_requiem_dies_irae_k626_p13-14.musicxml) |
 | 6 | **傾き補正スキャン** | **サラサーテ**《ツィゴイネルワイゼン Op. 20》（P1–2） | 傾いた旧スキャンを補正し、独奏ヴァイオリンとピアノ伴奏を同期 | **64 / 64** パート小節・**886** 音符・**81** スラー | [`.musicxml`](docs/examples/06_sarasate_zigeunerweisen_op20_p1-2.musicxml) |
 | 7 | **プログレ・ロック TAB** | **King Crimson**《21st Century Schizoid Man》（P1–3） | 日本語解説を自動除外、3 番歌詞・サックス・ギター 6 線 / ベース 4 線 TAB・ドラム | **6** トラック **9** 段・**995** 音符 | [`.musicxml`](docs/examples/07_king_crimson_21st_century_schizoid_man_p1-3.musicxml) |
-| 8 | **高密度ピアノ独奏** | **ラヴェル**《水の戯れ》（P1–2） | ホ長調 32/64 分アルペジオ、4/4→2/4 変拍子、8va と頻繁な譜表切替 | **18 / 18** 小節・**652** 音符・**78** スラー | [`.musicxml`](docs/examples/08_ravel_jeux_deau_p1-2.musicxml) |
+| 8 | **高密度ピアノ独奏（全曲）** | **ラヴェル**《水の戯れ》（**全 13 ページ**） | ホ長調 32/64 分アルペジオ、4/4↔2/4 変拍子、8va、頻繁な譜表切替・仏語表情記号 | **88 / 88** 小節・**4,313** 音符・**472** スラー | [`.musicxml`](docs/examples/08_ravel_jeux_deau_full.musicxml) |
 
 <p align="center">
   <img src="docs/assets/ui-home.png" alt="NoteLens ホーム画面" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/ui-preview-compare.png" alt="NoteLens 原譜比較・プレビュー画面" width="100%" />
+  <img src="docs/assets/ui-preview-midi.jpg" alt="NoteLens プレビュー・試聴・ワンクリック MusicXML / MIDI 書き出し画面" width="100%" />
 </p>
 
 ---
@@ -70,8 +70,8 @@ NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線�
 
 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) からお使いの OS 向け ZIP をダウンロードして解凍します（組み込み Python 3.12、`Copista` 学習済み重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）：
 
-- **Windows**：**`NoteLens-v1.0.0-win64-portable.zip`** → **`NoteLens.exe`** をダブルクリック
-- **macOS (M1–M4)**：**`NoteLens-v1.0.0-macos-arm64-portable.zip`** → **`NoteLens.app`** を右クリックして「開く」（初回のみ Gatekeeper 解除のため `xattr -cr NoteLens` も利用可）
+- **Windows**：**`NoteLens-v1.0.2-win64-portable.zip`** → **`NoteLens.exe`** をダブルクリック
+- **macOS (M1–M4)**：**`NoteLens-v1.0.2-macos-arm64-portable.zip`** → **`NoteLens.app`** を右クリックして「開く」（初回のみ Gatekeeper 解除のため `xattr -cr NoteLens` も利用可）
 
 ### macOS / Linux（ソース実行・Python 3.11+）
 

@@ -4,52 +4,57 @@
 
 # NoteLens
 
-**开源免费的桌面光学识谱工作台：将交响总谱、百年古谱、管风琴三行谱、合唱总谱与摇滚乐队 TAB 转录为可编辑、可试听的标准 MusicXML 4.0。**
+**开源免费的桌面光学识谱工作台：将五线谱 PDF 与乐谱图片转录为可编辑、可试听的标准 MusicXML 4.0，并支持一键导出 MIDI（`.mid`）。**
 
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.0.0](https://img.shields.io/badge/Release-v1.0.0_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
-[![MusicXML 4.0](https://img.shields.io/badge/Output-MusicXML_4.0-16191B.svg)](docs/examples/)
+[![Release v1.0.2](https://img.shields.io/badge/Release-v1.0.2_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![界面语言: 10种](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多语言支持)
 
 </div>
 
 <p align="center">
-  <img src="docs/assets/hero-showcase.png" alt="NoteLens 斯特拉文斯基春之祭 1921 原版扫描与 MusicXML 4.0 对照" width="100%" />
+  <img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="NoteLens 西贝柳斯第五交响曲 64 页整乐章原谱与 MusicXML 4.0 指挥总谱对照" width="100%" />
 </p>
 
 ## 项目定位
 
-面对高密度管弦乐总谱、无伴奏小提琴复调、泛黄带刻度尺的百年首版扫描件，以及夹杂日文说明与鼓组的乐队总谱，常规识谱软件往往容易断行或错乱。
+面对高密度多声部管弦乐总谱、无伴奏小提琴复调、歪斜泛黄老扫描件，以及夹杂外语说明与鼓组的乐队总谱，传统识谱软件常把音符识乱，连音线、强弱与演奏法也会大量丢失。
 
-NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模型**：本地程序负责逐行定轨、识别移调声部、沿小节线切出 3 倍清晰局部图，并在输出前完成拍值守恒与 MusicXML 4.0 DTD 校验；视觉大模型专注精读高倍局部切片，把复杂谱面转清。
+NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模型**：
+- **完整保留所有音乐信息**：除了音高与节奏，连音线、强弱记号、演奏法、歌词与音乐术语都会一并还原。
+- **多语种术语自动标准化**：自动将原谱中的意 / 德 / 法 / 英 / 俄五语表情与演奏标记转为 MuseScore、Sibelius、Dorico、Cubase 等软件通用的标准音乐术语。
+- **全流程精确校验与多格式导出**：本地程序负责逐行定轨、移调参数识别、沿小节线切出 3 倍清晰切片，并在输出前校验拍值守恒与 MusicXML 4.0 DTD 规范；工作台支持一键导出标准 **MusicXML 4.0 总谱**、**MIDI（`.mid`）**、分谱包与 `.wav` 音频。
 
 ---
 
 ## 实测样例展示（与宣发视频一致）
 
-以下 8 套乐谱仅为部分实测样例，均接入多模态视觉模型（**Gemini 4 Neon**）跑完全流程，右侧成品图直接由生成的 `.musicxml` 经本地 WebMscore 渲染得出。对应的 8 份 MusicXML 4.0 成品文件均放在 [`docs/examples/`](docs/examples/)，可直接拖入 MuseScore、Dorico、Sibelius 或 Finale 查验。
+以下 8 套乐谱均为接入多模态视觉模型（**Gemini 4 Neon**）跑完全流程的真实样例（其中《西贝柳斯第五交响曲》为 **64 页整乐章**，《水之嬉戏》为 **13 页整首全曲**）。对应的 MusicXML 4.0 成品文件全部放在 [`docs/examples/`](docs/examples/)，可直接拖入 MuseScore、Dorico、Sibelius、Cubase 或 FL Studio 查验。
 
 | # | 乐谱类型 | 代表样例 | 谱面难点与还原细节 | 校验结果 | 样例文件 |
 |---:|---|---|---|---|---|
-| 1 | **大编制管弦乐总谱** | **斯特拉文斯基**《春之祭》引子（1921，第 1–3 页） | 22 声部移调总谱、巴松次中音谱号变拍、排练号 5 起 16 行木管与弦乐拨奏交叉 | **858 / 858** 声部小节精确 · **0** DTD 异常 | [`.musicxml`](docs/examples/01_stravinsky_rite_of_spring_1921_p1-3.musicxml) |
-| 2 | **百年古版高清化** | **肖邦**《g 小调第一叙事曲 Op. 23》（1836 首版，第 1–2 页） | 经扫描全能王去黄去噪裁尺，6/4 拍复调、十八连音华彩与踏板完整还原 | **44 / 44** 小节精确 · **946** 音符 · **99** 组连线 | [`.musicxml`](docs/examples/02_chopin_ballade_no1_1836_p1-2.musicxml) |
+| 1 | **长篇交响总谱（开场全卷）** | **西贝柳斯**《第五交响曲》第一乐章（**全卷 64 页**） | 21 声部多乐器移调、12/8 与 3/4 变拍、中段 21 声部全奏换调、16 分 53 秒整乐章连续转译 | **536 / 536** 小节 · **21,050** 音符 · 单文件 **9.92 MB** | [`.musicxml`](docs/examples/00_sibelius_symphony5_mvt1_64p.musicxml) |
+| 2 | **大编制管弦乐总谱** | **斯特拉文斯基**《春之祭》引子（1921，第 1–3 页） | 22 声部移调总谱、巴松次中音谱号变拍、排练号 5 起 16 行木管与弦乐拨奏交叉、法语术语标准化 | **858 / 858** 声部小节精确 · **0** DTD 异常 | [`.musicxml`](docs/examples/01_stravinsky_rite_of_spring_1921_p1-3.musicxml) |
 | 3 | **三行管风琴大谱表** | **巴赫**《d 小调托卡塔与赋格 BWV 565》（第 1–2 页） | 手键盘双行加独立脚键盘分轨，保留波音、延长记号与中段换谱号 | **44 / 44** 声部小节精确 · **811** 音符 · **0** DTD 异常 | [`.musicxml`](docs/examples/03_bach_toccata_fugue_bwv565_p1-2.musicxml) |
 | 4 | **无伴奏小提琴复调** | **恩斯特**《夏日最后的玫瑰》练习曲 No. 6（第 2–3 页） | 单行谱表双声部分层，还原左手拨弦（`+`）、泛音与双三音和弦 | **44** 小节 · **662** 音符 · **131** 组连线 | [`.musicxml`](docs/examples/04_ernst_last_rose_of_summer_p2-3.musicxml) |
 | 5 | **SATB 四声部合唱** | **莫扎特**《安魂曲 K. 626 · 末日经》（第 13–14 页） | 女高/女低/男高/男低四声部加钢琴缩谱，拉丁文歌词跨行连字符绑定音符 | **95 / 95** 声部小节精确 · **860** 音符 · **5** 声部 | [`.musicxml`](docs/examples/05_mozart_requiem_dies_irae_k626_p13-14.musicxml) |
 | 6 | **歪斜老扫纠偏实测** | **萨拉萨蒂**《流浪者之歌 Op. 20》（第 1–2 页） | 歪斜老扫描件经扫描全能王纠偏，上方独奏小提琴高把位华彩与下方钢琴同步 | **64 / 64** 声部小节精确 · **886** 音符 · **81** 组连线 | [`.musicxml`](docs/examples/06_sarasate_zigeunerweisen_op20_p1-2.musicxml) |
 | 7 | **前卫摇滚多轨总谱** | **深红之王**《21st Century Schizoid Man》（第 1–3 页） | 自动剔除日文说明文字，三段英文歌词、萨克斯、吉他 6 线 TAB、双贝斯 TAB 与六连音鼓组 | **6** 轨 **9** 行 · **995** 音符 | [`.musicxml`](docs/examples/07_king_crimson_21st_century_schizoid_man_p1-3.musicxml) |
-| 8 | **高难度钢琴独奏** | **拉威尔**《水之嬉戏》（第 1–2 页） | E 大调密集三十二/六十四分水波琶音、4/4 与 2/4 变拍、8va 与高频换谱号 | **18 / 18** 小节精确 · **652** 音符 · **78** 组连线 | [`.musicxml`](docs/examples/08_ravel_jeux_deau_p1-2.musicxml) |
+| 8 | **高难度钢琴独奏（整首全曲）** | **拉威尔**《水之嬉戏》（**全曲 13 页**） | E 大调密集三十二/六十四分水波琶音、4/4 与 2/4 变拍、8va、频繁换谱号与法语表情记号 | **88 / 88** 小节 · **4,313** 音符 · **472** 组连线 | [`.musicxml`](docs/examples/08_ravel_jeux_deau_full.musicxml) |
+
+> 注：视频中扫描全能王高清化演示所用的《肖邦第一叙事曲》老扫描件对比成品同样保留在 [`docs/examples/02_chopin_ballade_no1_1836_p1-2.musicxml`](docs/examples/02_chopin_ballade_no1_1836_p1-2.musicxml)。
 
 <details open>
-<summary><b>点击展开或收起全部 8 组高清原谱与成品对照图</b></summary>
+<summary><b>点击展开或收起全部高清原谱与成品对照图</b></summary>
 
-#### 01 · 大编制管弦乐总谱 — 斯特拉文斯基《春之祭》（1921）
+#### 01 · 长篇交响总谱（64 页整乐章）— 西贝柳斯《第五交响曲》第一乐章
+<img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="西贝柳斯第五交响曲 64 页原谱与成品对照" width="100%" />
+
+#### 02 · 大编制管弦乐总谱 — 斯特拉文斯基《春之祭》（1921）
 <img src="docs/assets/showcase_01_rite.jpg" alt="斯特拉文斯基春之祭原谱与成品对照" width="100%" />
-
-#### 02 · 百年古版高清化 — 肖邦《g 小调第一叙事曲 Op. 23》（1836 德国首版）
-<img src="docs/assets/showcase_02_chopin.jpg" alt="肖邦第一叙事曲 1836 首版原谱与成品对照" width="100%" />
 
 #### 03 · 三行管风琴大谱表 — 巴赫《d 小调托卡塔与赋格 BWV 565》
 <img src="docs/assets/showcase_03_bach.jpg" alt="巴赫 BWV 565 管风琴三行谱对照" width="100%" />
@@ -66,7 +71,7 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 #### 07 · 前卫摇滚多轨总谱 — 深红之王《21st Century Schizoid Man》
 <img src="docs/assets/showcase_07_king_crimson.jpg" alt="深红之王前卫摇滚多轨 TAB 对照" width="100%" />
 
-#### 08 · 高难度钢琴独奏 — 拉威尔《水之嬉戏》
+#### 08 · 高难度钢琴独奏（全曲 13 页）— 拉威尔《水之嬉戏》
 <img src="docs/assets/showcase_08_ravel.jpg" alt="拉威尔水之嬉戏钢琴独奏对照" width="100%" />
 
 </details>
@@ -79,19 +84,19 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
   <img src="docs/assets/ui-home.png" alt="NoteLens 桌面工作台主界面" width="100%" />
 </p>
 
-1. **外部古谱高清化预处理（可选）**：工作台内置外部应用「扫描全能王」预处理入口，可先把泛黄、透墨、歪斜或带金属刻度尺的老扫描件清洗为清晰黑白谱面，再自动回传识谱。
+1. **老扫描件与拍照图片高清化预处理（可选）**：工作台内置外部应用「扫描全能王」预处理入口，可先把泛黄、透墨、歪斜或带金属刻度尺的老扫描件和手机拍照图片清洗为清晰黑白谱面，再自动回传识谱。
 2. **本地确定性几何引擎定轨切框**：按像素坐标识别每行五线谱、移调参数（A、降B、D、F 等）与小节线位置，切出 3 倍局部清晰切片交给视觉模型精读。
 3. **支持自有 API 与多 Agent 并行提速**：可在设置中填入自己的多模态视觉模型 API Key（兼容 OpenAI、Gemini、Claude 及自部署接口）一键跑通，也可以交由外部桌面智能体接管切片。处理整本多页长谱时，可以同时拉起多个 Agent 并行处理不同页面，按自己的额度灵活分配，整体提速数倍。
-4. **拍值守恒与规范校验**：逐小节检查拍值守恒、跨行连线闭合与 MusicXML 4.0 DTD 合法性。
+4. **拍值守恒校验与五语术语标准化**：逐小节检查拍值守恒、跨行连线闭合、意/德/法/英/俄五语术语标准化以及 MusicXML 4.0 DTD 合法性。
 
-### 双页对照、光学擦除与离线多轨试听
+### 双页对照、光学擦除、离线试听与一键导出 MIDI（v1.0.2 新增）
 
 <p align="center">
-  <img src="docs/assets/ui-preview-compare.png" alt="NoteLens 原谱双页对照与 22 声部核验界面" width="100%" />
+  <img src="docs/assets/ui-preview-midi.jpg" alt="NoteLens 实时看谱、试听与一键导出 MusicXML 4.0 / MIDI 界面" width="100%" />
 </p>
 
 - **三种实时核验视图**：支持切换「纯看谱」「双页并排」「光学擦除」模式，拉动擦除线就能逐小节与原版扫描件叠合比对。
-- **内置离线试听与局部精修**：基于本地 WebMscore 与离线音色库 `MuseScore_General_HQ.sf3`，点击谱面任意位置即可多轨同步发声；遇到局部疑难小节可以直接圈选重扫，支持导出标准 MusicXML 4.0 总谱、分谱包与 `.wav` 音频。
+- **内置离线试听与一键导出**：基于本地 WebMscore 与离线音色库 `MuseScore_General_HQ.sf3`，点击谱面任意位置即可多轨同步发声；支持圈选疑难小节局部 AI 精修，以及一键导出标准 **MusicXML 4.0 总谱**、**MIDI（`.mid`）**、分谱包与 `.wav` 音频。
 
 ---
 
@@ -113,11 +118,11 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 
 ### Windows 免安装便携版（推荐，下载即用）
 
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.0-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可启动。
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.2-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可启动。
 
 ### macOS Apple Silicon（M1–M4 芯片）免安装便携版（下载即用）
 
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.0-macos-arm64-portable.zip`**，解压后双击 **`NoteLens.app`**（或双击 `启动NoteLens.command` 查看实时日志）即可打开工作台。首次打开如遇 macOS 未签名弹窗提示，右键 `NoteLens.app` 点「打开」或在终端执行 `xattr -cr NoteLens` 解除隔离即可。
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.2-macos-arm64-portable.zip`**，解压后双击 **`NoteLens.app`**（或双击 `启动NoteLens.command` 查看实时日志）即可打开工作台。首次打开如遇 macOS 未签名弹窗提示，右键 `NoteLens.app` 点「打开」或在终端执行 `xattr -cr NoteLens` 解除隔离即可。
 
 以上两个平台的免安装便携包均已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
 
@@ -146,8 +151,8 @@ $env:PYTHONPATH = "$PWD;$PWD\vendor\copisteria\src"
 
 ### 可选资源与目录配置
 
-- **本地锚点权重**：Windows 便携版已内置；源码运行时可在设置抽屉一键下载（支持填写国内镜像，例如 `https://hf-mirror.com`）。
-- **离线高质量音色库**：Windows 便携版已内置；源码运行放置方式见 [`app/static/soundfonts/README.md`](app/static/soundfonts/README.md)。
+- **本地锚点权重**：便携版已内置；源码运行时可在设置抽屉一键下载（支持填写国内镜像，例如 `https://hf-mirror.com`）。
+- **离线高质量音色库**：便携版已内置；源码运行放置方式见 [`app/static/soundfonts/README.md`](app/static/soundfonts/README.md)。
 - **自定义输出目录**：默认保存在 `./outputs/`，可通过环境变量或 `.env.local` 配置 `NOTELENS_OUT_DIR`、`NOTELENS_ROSTER_OUT_ROOT`、`NOTELENS_HD_EXPORT_DIR`。
 
 ---
