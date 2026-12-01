@@ -116,15 +116,20 @@ The 8 scores below match our showcase video, all transcribed with NoteLens conne
 
 Runs on **CPU-only** computers (no NVIDIA GPU needed).
 
+### One-Click AI Agent Install Prompt (Cursor / Claude Code / Codex / Trae / Antigravity / OpenClaw)
+
+```text
+Please install and launch the open-source desktop app NoteLens (https://github.com/2033672081-glitch/NoteLens):
+1. On Windows: download the latest win64-portable.zip from https://github.com/2033672081-glitch/NoteLens/releases, extract it to a local folder (includes bundled Python, Copista weights, and offline SoundFont), create a desktop shortcut, and launch NoteLens.exe.
+2. On macOS/Linux (or if portable download fails): git clone the repo and follow README.md to set up the virtual environment and start the app (use mirror https://hf-mirror.com if weight download is slow).
+3. Tell me the installation path and how to launch it next time once running.
+```
+
 ### Windows Portable Build (Recommended — Ready to Run)
 
-Download **`NoteLens-v1.0.2-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`**.
+Download **`NoteLens-v1.0.2-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
 
-### macOS Apple Silicon (M1–M4) Portable Build (Ready to Run)
-
-Download **`NoteLens-v1.0.2-macos-arm64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), unzip, and double-click **`NoteLens.app`** (or `启动NoteLens.command` to view live logs). On first launch, if macOS Gatekeeper warns about an unsigned open-source app, right-click `NoteLens.app` → **Open** (or run `xattr -cr NoteLens` in Terminal).
-
-Both portable builds include an embedded Python 3.12 runtime, `Copista` local anchor weights, and the `MuseScore_General_HQ.sf3` offline SoundFont — no Python installation needed.
+The Windows portable build includes an embedded Python 3.12 runtime, `Copista` local anchor weights, and the `MuseScore_General_HQ.sf3` offline SoundFont — no Python installation needed.
 
 ### macOS / Linux (From Source, Python 3.11+)
 

@@ -116,15 +116,20 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 
 纯 CPU 电脑即可运行，不需要独立显卡。
 
+### AI Agent 一键安装口令（推荐，直接发给 Cursor / Claude Code / Codex / Trae / Antigravity / OpenClaw 等）
+
+```text
+请帮我在本地安装并启动开源桌面软件 NoteLens（仓库：https://github.com/2033672081-glitch/NoteLens ）：
+1. 如果我是 Windows：优先去 https://github.com/2033672081-glitch/NoteLens/releases 下载最新的 win64-portable.zip 便携包，解压到本地文件夹（已内置 Python、本地模型权重和离线音色库），顺手在桌面建个快捷方式，然后直接运行 NoteLens.exe 打开软件窗口。
+2. 如果我是 macOS/Linux（或便携包下载受阻）：git clone 仓库后按 README_ZH.md 配好环境并启动（下载权重慢时改用镜像 https://hf-mirror.com）。
+3. 确认软件成功启动后，告诉我安装位置和下次怎么打开。
+```
+
 ### Windows 免安装便携版（推荐，下载即用）
 
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.2-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可启动。
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.2-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
 
-### macOS Apple Silicon（M1–M4 芯片）免安装便携版（下载即用）
-
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.2-macos-arm64-portable.zip`**，解压后双击 **`NoteLens.app`**（或双击 `启动NoteLens.command` 查看实时日志）即可打开工作台。首次打开如遇 macOS 未签名弹窗提示，右键 `NoteLens.app` 点「打开」或在终端执行 `xattr -cr NoteLens` 解除隔离即可。
-
-以上两个平台的免安装便携包均已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
+便携包已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
 
 ### macOS / Linux（源码运行，推荐 Python 3.11+）
 
