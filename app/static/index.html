@@ -2972,9 +2972,15 @@
       const aiStep4Preset = (opts && opts.step4Preset) || "high";
       const aiDenseModel = (opts && opts.denseModel) || "";
       const aiSimpleModel = (opts && opts.simpleModel) || "";
-      const setImportStatus = (txt) => {
-        if ($("importStatusLine")) $("importStatusLine").textContent = txt;
-        if ($("rosterStatusLine")) $("rosterStatusLine").textContent = txt;
+      const setImportStatus = (txt, isErr = false) => {
+        if ($("importStatusLine")) {
+          $("importStatusLine").textContent = txt;
+          $("importStatusLine").style.color = isErr ? "#b91c1c" : "";
+        }
+        if ($("rosterStatusLine")) {
+          $("rosterStatusLine").textContent = txt;
+          $("rosterStatusLine").style.color = isErr ? "#b91c1c" : "";
+        }
       };
       const f = $("rosterPdfInput").files && $("rosterPdfInput").files[0];
       if (!f && !camscannerEnhancedFileId) {
@@ -3249,8 +3255,12 @@
         }, 1200);
       } catch (err) {
         setRunBtnsDisabled(false);
-        setImportStatus("启动失败: " + err);
-        $("rosterResultPreview").textContent = "错误: " + err;
+        const msg = String(err && err.message ? err.message : err);
+        const friendly = /Failed to fetch|NetworkError/i.test(msg)
+          ? "无法连接本地引擎（请确认 NoteLens.exe 未被关闭或杀软拦截后重试）"
+          : "启动失败: " + msg;
+        setImportStatus(friendly, true);
+        $("rosterResultPreview").textContent = "错误: " + friendly;
       }
     }
 

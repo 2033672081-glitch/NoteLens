@@ -58,26 +58,69 @@ def _wait_server_ready(port: int, timeout_sec: float = 30.0) -> bool:
     return False
 
 
-def _launch_edge_app_fallback(url: str) -> None:
-    edge_candidates = [
-        Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
-        Path(os.environ.get("ProgramFiles", "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
-    ]
-    edge = next((p for p in edge_candidates if p.exists()), None)
-    if edge is not None:
-        profile_dir = PROJECT_ROOT / "outputs" / "_edge_app_profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.Popen(
-            [str(edge), f"--app={url}", f"--user-data-dir={profile_dir}", "--window-size=1420,900"],
-            close_fds=True,
-        )
-        proc.wait()
-    else:
-        import webbrowser
+def _find_chromium_app_browser() -> tuple[str, Path] | None:
+    """Locate Edge or Chrome executable for standalone --app window fallback."""
+    pf86 = os.environ.get("ProgramFiles(x86)", "")
+    pf = os.environ.get("ProgramFiles", "")
+    local = os.environ.get("LOCALAPPDATA", "")
+    candidates: list[tuple[str, Path]] = []
+    for base in (pf86, pf, local):
+        if base:
+            candidates.append(("edge", Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+    for base in (pf, pf86, local):
+        if base:
+            candidates.append(("chrome", Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    for kind, path in candidates:
+        if path.is_file():
+            return kind, path
+    return None
 
-        webbrowser.open(url)
-        while True:
-            time.sleep(1.0)
+
+def _keep_server_alive(server_thread: threading.Thread | None = None) -> None:
+    """Keep the local backend alive when the browser handed off to an existing process."""
+    while server_thread is None or server_thread.is_alive():
+        time.sleep(1.0)
+
+
+def _launch_edge_app_fallback(
+    url: str,
+    server_thread: threading.Thread | None = None,
+    handoff_threshold_sec: float = 8.0,
+) -> None:
+    found = _find_chromium_app_browser()
+    if found is not None:
+        kind, browser_path = found
+        profile_dir = PROJECT_ROOT / "outputs" / f"_{kind}_app_profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            t0 = time.monotonic()
+            proc = subprocess.Popen(
+                [
+                    str(browser_path),
+                    f"--app={url}",
+                    f"--user-data-dir={profile_dir}",
+                    "--window-size=1420,900",
+                    "--new-window",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                ],
+                close_fds=True,
+            )
+            proc.wait()
+            elapsed = time.monotonic() - t0
+            # Edge/Chrome Startup Boost or an already-running browser process often absorbs
+            # the --app window and causes the spawned launcher process to exit immediately.
+            # Never terminate the local backend when that handoff happens!
+            if elapsed < handoff_threshold_sec:
+                _keep_server_alive(server_thread)
+            return
+        except OSError:
+            pass
+
+    import webbrowser
+
+    webbrowser.open(url)
+    _keep_server_alive(server_thread)
 
 
 def main() -> None:
@@ -140,8 +183,12 @@ def main() -> None:
                 min_size=(1024, 680),
                 text_select=True,
             )
+            wv_cache = PROJECT_ROOT / "outputs" / "_webview2_cache"
+            wv_cache.mkdir(parents=True, exist_ok=True)
             webview.start(
                 gui="edgechromium",
+                private_mode=False,
+                storage_path=str(wv_cache),
                 icon=str(icon_path) if icon_path.is_file() else None,
             )
         except Exception as wv_exc:
@@ -149,7 +196,7 @@ def main() -> None:
                 f"pywebview fallback ({wv_exc}):\n{traceback.format_exc()}\n",
                 encoding="utf-8",
             )
-            _launch_edge_app_fallback(url)
+            _launch_edge_app_fallback(url, server_thread=t)
         finally:
             server.should_exit = True
             time.sleep(0.25)
