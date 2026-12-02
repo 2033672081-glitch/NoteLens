@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="NoteLens Sibelius Symphony No. 5 64-page Full Orchestral Score to MusicXML 4.0" width="100%" />
+  <img src="docs/assets/showcase_00_sibelius_64p_en.jpg" alt="NoteLens Sibelius Symphony No. 5 64-page Full Orchestral Score to MusicXML 4.0" width="100%" />
 </p>
 
 ## Why NoteLens
@@ -51,7 +51,7 @@ The 8 scores below match our showcase video, all transcribed with NoteLens conne
 <summary><b>Click to expand / collapse all Before &amp; After comparison plates</b></summary>
 
 #### 01 · Full-Movement Orchestral Score (64 Pages) — Jean Sibelius, *Symphony No. 5, Mvt. 1*
-<img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="Sibelius Symphony No. 5 64-page comparison" width="100%" />
+<img src="docs/assets/showcase_00_sibelius_64p_en.jpg" alt="Sibelius Symphony No. 5 64-page comparison" width="100%" />
 
 #### 02 · Dense Modernist Orchestral — Stravinsky, *The Rite of Spring* (1921)
 <img src="docs/assets/showcase_01_rite.jpg" alt="Stravinsky Rite of Spring 1921 comparison" width="100%" />
@@ -66,7 +66,7 @@ The 8 scores below match our showcase video, all transcribed with NoteLens conne
 <img src="docs/assets/showcase_05_mozart.jpg" alt="Mozart Requiem Dies Irae comparison" width="100%" />
 
 #### 06 · Deskewed Vintage Scan — P. de Sarasate, *Zigeunerweisen, Op. 20*
-<img src="docs/assets/showcase_06_sarasate.jpg" alt="Sarasate Zigeunerweisen comparison" width="100%" />
+<img src="docs/assets/showcase_06_sarasate_en.jpg" alt="Sarasate Zigeunerweisen comparison" width="100%" />
 
 #### 07 · Progressive Rock Band TAB — King Crimson, *21st Century Schizoid Man*
 <img src="docs/assets/showcase_07_king_crimson.jpg" alt="King Crimson 21st Century Schizoid Man comparison" width="100%" />
