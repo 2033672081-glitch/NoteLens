@@ -808,7 +808,39 @@
     "暂无渲染页": "No rendered page yet",
     "正在渲染竖版对照页...": "Rendering compare sheet...",
     "暂无原谱扫描页": "No original scan loaded",
-    "NoteLens · 离线引擎": "NoteLens · Offline Engine"
+    "NoteLens · 离线引擎": "NoteLens · Offline Engine",
+    "多模态精校": "Multimodal AI",
+    "交响总谱、复杂声部与密集记号首选": "Best for full orchestral scores & dense markings",
+    "离线可用": "Offline Ready",
+    "内置 Copista-28m 引擎，无网络依赖": "Built-in Copista-28m engine, no internet required",
+    "免 API Key": "No API Key",
+    "复制口令交由外部 AI Agent 接管": "Copy prompt to hand off to an external AI Agent",
+    "拖放 PDF 或乐谱图片，还原为可编辑、可试听的数字乐谱": "Drop a PDF or score image to convert into editable, playable notation",
+    "建议在设置中选用多模态识图能力强的模型，提升密集声部识别精度": "Tip: select a strong vision model in Settings for dense polyphonic scores",
+    "纯本地模式未接入外部 AI，密集或复杂乐谱请注意核对": "Offline mode runs without external AI; review dense or complex scores carefully",
+    "建议交由多模态识图能力强的 Agent 模型执行，避免遗漏密集音符": "Tip: use a strong multimodal Agent model to avoid missing dense notes",
+    "乐谱选项": "Score Options",
+    "按当前乐谱调整识别页码与乐队记谱扩展": "Configure page range and band notation extensions",
+    "留空扫全本，支持 1-10 或 1,3,5": "Blank = full score; supports 1-10 or 1,3,5",
+    "前 3 页试跑": "First 3 pages",
+    "含吉他六线谱或架子鼓时开启": "Enable for guitar/bass TAB or drum set",
+    "扫描件建议先做": "Recommended for scans",
+    "针对歪斜、老旧扫描件或手机拍照乐谱做拉平去噪，完成后自动接入下一步转录；原生清晰电子 PDF 可直接识谱。": "Deskews and de-noises crooked vintage scans or phone photos before transcription; clean digital PDFs can skip this.",
+    "执行谱面高清化": "Run Score HD Cleanup",
+    "AI 就绪": "AI Ready",
+    "AI API 已配置就绪": "AI API Ready",
+    "AI 未配置 Key · 点此设置": "No API Key · Click to set up",
+    "Copista-28m · 离线就绪": "Copista-28m · Offline Ready",
+    "本地模型未就绪 · 点此下载": "Local weights missing · Download",
+    "Copista-28m · 检测中": "Copista-28m · Checking",
+    "外部 Agent · 免 API Key": "External Agent · No API Key",
+    "正在检测引擎状态…": "Checking engine status...",
+    "一键纯本地全流程": "One-Click Local Pipeline",
+    "复制后粘贴至 Claude / Gemini / Codex / Cursor 自动执行": "Paste into Claude / Gemini / Codex / Cursor to run automatically",
+    "查看当前识谱模式就绪状态": "Check current OMR mode status",
+    "清除已选乐谱": "Clear selected score",
+    "选择或拖放乐谱文件": "Select or drop score file",
+    "快捷页码范围": "Quick page presets"
   },
   "patterns": [
     [
@@ -1210,6 +1242,18 @@
     [
       "^渲染\\s*P(\\d+)/(\\d+)$",
       "Score P$1/$2"
+    ],
+    [
+      "第\\s*(\\d+\\s*[-–]\\s*\\d+|\\d+(?:\\s*,\\s*\\d+)*)\\s*页",
+      "Pages $1"
+    ],
+    [
+      "(\\d+)\\s*页",
+      "$1p"
+    ],
+    [
+      "(\\d+)\\s*首总谱",
+      "$1 scores"
     ]
   ],
   "ui": {

@@ -9,7 +9,7 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.0.2](https://img.shields.io/badge/Release-v1.0.2_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.0.3](https://img.shields.io/badge/Release-v1.0.3_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![界面语言: 10种](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多语言支持)
 
@@ -127,7 +127,7 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 
 ### Windows 免安装便携版（推荐，下载即用）
 
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.2-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.3-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
 
 便携包已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
 

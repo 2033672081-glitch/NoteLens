@@ -9,7 +9,7 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.0.2](https://img.shields.io/badge/Release-v1.0.2_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.0.3](https://img.shields.io/badge/Release-v1.0.3_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#internationalization)
 
@@ -127,7 +127,7 @@ Please install and launch the open-source desktop app NoteLens (https://github.c
 
 ### Windows Portable Build (Recommended — Ready to Run)
 
-Download **`NoteLens-v1.0.2-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
+Download **`NoteLens-v1.0.3-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
 
 The Windows portable build includes an embedded Python 3.12 runtime, `Copista` local anchor weights, and the `MuseScore_General_HQ.sf3` offline SoundFont — no Python installation needed.
 
