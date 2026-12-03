@@ -2510,27 +2510,56 @@ STEP2_SYSTEM_PROMPT = """你是一位精通西洋管弦乐配器、多语种总�
 
 
 def _extract_json_obj(raw_text: str) -> dict[str, Any]:
-    """Parse JSON from model output even if wrapped in ```json fences or trailing prose."""
+    """Parse JSON from model output even if wrapped in <think>/```json fences or followed by Extra data."""
     txt = str(raw_text or "").strip()
     if not txt:
         raise ValueError("模型返回为空")
-    try:
-        obj = json.loads(txt)
-        if isinstance(obj, dict):
-            return obj
-    except ValueError:
-        pass
-    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.S)
-    if m:
-        obj = json.loads(m.group(1))
-        if isinstance(obj, dict):
-            return obj
-    # Fallback: outermost { ... }
-    first = txt.find("{")
-    last = txt.rfind("}")
-    if first != -1 and last > first:
-        obj = json.loads(txt[first : last + 1])
-        if isinstance(obj, dict):
+
+    segments: list[str] = []
+    if "</think>" in txt.lower():
+        m_th = list(re.finditer(r"</think>", txt, flags=re.IGNORECASE))
+        if m_th:
+            after_think = txt[m_th[-1].end() :].strip()
+            if after_think:
+                segments.append(after_think)
+    segments.append(txt)
+
+    dec = json.JSONDecoder()
+
+    def _scan_best(src: str) -> dict[str, Any] | None:
+        best_obj: dict[str, Any] | None = None
+        best_span = -1
+        n = len(src)
+        pos = 0
+        while pos < n:
+            idx = src.find("{", pos)
+            if idx < 0:
+                break
+            try:
+                obj, end = dec.raw_decode(src, idx)
+            except ValueError:
+                pos = idx + 1
+                continue
+            if isinstance(obj, dict) and (end - idx) > best_span:
+                best_obj = obj
+                best_span = end - idx
+            pos = max(end, idx + 1)
+        return best_obj
+
+    for seg in segments:
+        try:
+            obj = json.loads(seg)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+        for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", seg, flags=re.S | re.I):
+            block = m.group(1).strip()
+            obj = _scan_best(block) or _scan_best(re.sub(r",\s*([}\]])", r"\1", block))
+            if obj is not None:
+                return obj
+        obj = _scan_best(seg) or _scan_best(re.sub(r",\s*([}\]])", r"\1", seg))
+        if obj is not None:
             return obj
     raise ValueError(f"无法从模型输出中提取 JSON: {txt[:300]}")
 

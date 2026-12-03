@@ -167,32 +167,100 @@ def call_vision_with_override(
     }
 
 
+def _scan_json_dicts(text: str) -> list[tuple[dict[str, Any], int]]:
+    """Extract all top-level JSON objects from text via JSONDecoder.raw_decode (immune to Extra data / prose braces)."""
+    dec = json.JSONDecoder()
+    found: list[tuple[dict[str, Any], int]] = []
+    n = len(text)
+    pos = 0
+    while pos < n:
+        idx = text.find("{", pos)
+        if idx < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict):
+            found.append((obj, end - idx))
+        pos = max(end, idx + 1)
+    return found
+
+
+def _pick_best_json_dict(candidates: list[tuple[dict[str, Any], int]]) -> dict[str, Any] | None:
+    if not candidates:
+        return None
+    # Prefer a dict with a non-empty 'measures' list (Step 4b/4c primary payload);
+    # when duplicated by a relay, take the largest / last valid one rather than crashing on Extra data.
+    with_nonempty_measures = [
+        c for c in candidates if isinstance(c[0].get("measures"), list) and len(c[0]["measures"]) > 0
+    ]
+    if with_nonempty_measures:
+        return max(with_nonempty_measures, key=lambda c: c[1])[0]
+    with_measures = [c for c in candidates if "measures" in c[0]]
+    if with_measures:
+        return max(with_measures, key=lambda c: c[1])[0]
+    return max(candidates, key=lambda c: c[1])[0]
+
+
 def extract_json_object(raw_text: str) -> dict[str, Any]:
-    """Robustly parse a JSON object from LLM text (handles markdown fences & minor trailing commas)."""
+    """Robustly parse a JSON object from LLM text (handles <think> blocks, markdown fences, trailing commas, and Extra data)."""
     s = (raw_text or "").strip()
     if not s:
         raise ValueError("Empty LLM response")
-    # Strip fenced code blocks
-    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", s, flags=re.DOTALL)
-    if m:
-        s = m.group(1).strip()
-    else:
-        i0 = s.find("{")
-        i1 = s.rfind("}")
-        if i0 >= 0 and i1 > i0:
-            s = s[i0 : i1 + 1]
-    try:
-        obj = json.loads(s)
-        if isinstance(obj, dict):
-            return obj
-    except json.JSONDecodeError:
-        pass
-    # Fix trailing commas before ] or }
-    cleaned = re.sub(r",\s*([}\]])", r"\1", s)
-    obj = json.loads(cleaned)
-    if not isinstance(obj, dict):
-        raise ValueError("Parsed JSON root is not an object")
-    return obj
+
+    # If a relay leaked <think>...</think> into content, prioritize the segment after the last </think>.
+    segments: list[str] = []
+    if "</think>" in s.lower():
+        m_th = list(re.finditer(r"</think>", s, flags=re.IGNORECASE))
+        if m_th:
+            after_think = s[m_th[-1].end() :].strip()
+            if after_think:
+                segments.append(after_think)
+    segments.append(s)
+
+    last_err: Exception | None = None
+    for seg in segments:
+        # 1. Fast path: entire segment is already valid JSON
+        try:
+            obj = json.loads(seg)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError as exc:
+            last_err = exc
+
+        # 2. Non-greedy fenced blocks (```json ... ```), supporting multiple fences without merging them
+        fenced_candidates: list[tuple[dict[str, Any], int]] = []
+        for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", seg, flags=re.DOTALL | re.IGNORECASE):
+            block = m.group(1).strip()
+            if not block:
+                continue
+            fenced_candidates.extend(_scan_json_dicts(block))
+            if not fenced_candidates:
+                cleaned_block = re.sub(r",\s*([}\]])", r"\1", block)
+                fenced_candidates.extend(_scan_json_dicts(cleaned_block))
+        best = _pick_best_json_dict(fenced_candidates)
+        if best is not None:
+            return best
+
+        # 3. Direct raw_decode scan over segment (handles concatenated JSON / Extra data / prose with braces)
+        scanned = _scan_json_dicts(seg)
+        best = _pick_best_json_dict(scanned)
+        if best is not None:
+            return best
+
+        # 4. Retry raw_decode after removing trailing commas before ] or }
+        cleaned = re.sub(r",\s*([}\]])", r"\1", seg)
+        if cleaned != seg:
+            scanned_clean = _scan_json_dicts(cleaned)
+            best = _pick_best_json_dict(scanned_clean)
+            if best is not None:
+                return best
+
+    if last_err is not None:
+        raise last_err
+    raise ValueError("No valid JSON object found in LLM response")
 
 
 def _compact_anchors_for_prompt(anchors: list[dict[str, Any]]) -> list[dict[str, Any]]:
