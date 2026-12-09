@@ -2803,7 +2803,9 @@ def patch_merged_measures_from_strip(
         updated.append(g_m_idx)
 
     if updated:
-        tmp_out = merged_xml_path.with_suffix(".tmp")
+        from app.step4_omr.schema import safe_replace, unique_tmp_path
+
+        tmp_out = unique_tmp_path(merged_xml_path)
         dst_tree.write(tmp_out, encoding="utf-8", xml_declaration=True)
-        os.replace(tmp_out, merged_xml_path)
+        safe_replace(tmp_out, merged_xml_path)
     return (updated, skipped)

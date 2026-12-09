@@ -8,7 +8,7 @@
   <link rel="alternate icon" type="image/x-icon" href="/static/notelens.ico?v=1" />
   <link rel="stylesheet" href="/static/css/tokens.css?v=spatial2" />
   <link rel="stylesheet" href="/static/css/spatial-shell.css?v=spatial5" />
-  <link rel="stylesheet" href="/static/css/spatial-views.css?v=spatial22" />
+  <link rel="stylesheet" href="/static/css/spatial-views.css?v=spatial23" />
 </head>
 <body>
   <div class="sp-shell">
@@ -100,9 +100,9 @@
                     <div class="seg has-thumb" id="homeAgentProfileSeg" role="group" aria-label="Agent 模型档位">
                       <span class="seg-thumb" aria-hidden="true"></span>
                       <button type="button" class="seg-btn active" data-profile="standard">强模型</button>
-                      <button type="button" class="seg-btn" data-profile="precision">弱模型高精度</button>
+                      <button type="button" class="seg-btn" data-profile="workbuddy">弱模型高精度</button>
                     </div>
-                    <span class="hint">复制后粘贴至 Claude / Gemini / Codex / Cursor 自动执行</span>
+                    <span class="hint">复制后粘贴至 Claude / Gemini / Codex / Cursor / Qoder / WorkBuddy 自动执行</span>
                   </div>
 
                   <div class="sp-mode-notice is-ai" data-home-mode="ai" role="note">
@@ -1495,8 +1495,8 @@
       );
       bindCopyStep4AgentPrompt(
         "step4CopyPrecisionAgentPromptBtn",
-        "precision",
-        "✓ 已复制【弱模型高精度口令】——自动切成 1~2 小节超大放大图 + 精简中文速查卡 + 保存后回显二次核图（以时间换最高精确度）。粘贴到轻量/弱模型桌面端 Agent 即可开始。"
+        "workbuddy",
+        "✓ 已复制【弱模型高精度口令（Qoder / WorkBuddy / 千问 / DeepSeek 通用）】——自动切 <=920px 防下采样单图 + 跨声部拍号投票 + 分声部底稿 + 自动跳过空休止与 2 次硬熔断，直接粘贴到桌面端 Agent 即可开始。"
       );
       if ($("rosterStep3RerunBtn")) {
         $("rosterStep3RerunBtn").addEventListener("click", () => runRosterStep3FromUi(false));
@@ -9360,6 +9360,7 @@
             typeof previewCursorSec === "number" ? previewCursorSec : 0,
             Boolean(typeof streamPlaying !== "undefined" && streamPlaying)
           );
+          if (typeof syncCompareTagVisibility === "function") syncCompareTagVisibility();
         });
       }
       window.__nlApplyCompareZoom = applyCompareZoom;
@@ -9582,12 +9583,35 @@
         if ($u("cmpOutPageLbl")) $u("cmpOutPageLbl").textContent = _t(`渲染 P${cmpOutPage}/${totalOut}`);
         applyScrubPos(cmpScrubRange ? cmpScrubRange.value : 50);
         applyCompareZoom();
+        if (typeof syncCompareTagVisibility === "function") syncCompareTagVisibility();
       }
       window.__nlRefreshCompareIfOpen = refreshCompareView;
 
-      // Sync scroll between Side-by-Side panes when zoomed in
+      // Sync scroll between Side-by-Side panes when zoomed in, and smoothly hide top-left tags once scrolled down
       const rawPaneSide = $u("cmpRawPaneSide");
       const outPaneSide = $u("cmpOutPaneSide");
+      const scrubStageEl = $u("cmpStageScrub");
+      let sideTagsHidden = false;
+      let scrubTagsHidden = false;
+      function syncCompareTagVisibility() {
+        if (rawPaneSide && outPaneSide) {
+          const y = Math.max(rawPaneSide.scrollTop || 0, outPaneSide.scrollTop || 0);
+          const nextHidden = sideTagsHidden ? y > 6 : y > 12;
+          if (nextHidden !== sideTagsHidden) {
+            sideTagsHidden = nextHidden;
+            rawPaneSide.classList.toggle("tags-hidden", sideTagsHidden);
+            outPaneSide.classList.toggle("tags-hidden", sideTagsHidden);
+          }
+        }
+        if (scrubStageEl) {
+          const sy = scrubStageEl.scrollTop || 0;
+          const nextScrubHidden = scrubTagsHidden ? sy > 6 : sy > 12;
+          if (nextScrubHidden !== scrubTagsHidden) {
+            scrubTagsHidden = nextScrubHidden;
+            scrubStageEl.classList.toggle("tags-hidden", scrubTagsHidden);
+          }
+        }
+      }
       let syncingSideScroll = false;
       if (rawPaneSide && outPaneSide) {
         const mirrorScroll = (src, dst) => {
@@ -9597,10 +9621,14 @@
           const ry = src.scrollHeight > src.clientHeight ? src.scrollTop / (src.scrollHeight - src.clientHeight) : 0;
           dst.scrollLeft = rx * Math.max(0, dst.scrollWidth - dst.clientWidth);
           dst.scrollTop = ry * Math.max(0, dst.scrollHeight - dst.clientHeight);
+          syncCompareTagVisibility();
           requestAnimationFrame(() => { syncingSideScroll = false; });
         };
-        rawPaneSide.addEventListener("scroll", () => mirrorScroll(rawPaneSide, outPaneSide));
-        outPaneSide.addEventListener("scroll", () => mirrorScroll(outPaneSide, rawPaneSide));
+        rawPaneSide.addEventListener("scroll", () => mirrorScroll(rawPaneSide, outPaneSide), { passive: true });
+        outPaneSide.addEventListener("scroll", () => mirrorScroll(outPaneSide, rawPaneSide), { passive: true });
+      }
+      if (scrubStageEl) {
+        scrubStageEl.addEventListener("scroll", syncCompareTagVisibility, { passive: true });
       }
 
       window.addEventListener("resize", () => {
@@ -9739,7 +9767,7 @@
         homeAgentSeg.addEventListener("click", (ev) => {
           const b = ev.target.closest(".seg-btn");
           if (!b) return;
-          homeAgentProfile = b.dataset.profile === "precision" ? "precision" : "standard";
+          homeAgentProfile = b.dataset.profile === "workbuddy" ? "workbuddy" : (b.dataset.profile === "precision" ? "precision" : "standard");
           homeAgentSeg.querySelectorAll(".seg-btn").forEach((x) => x.classList.toggle("active", x === b));
         });
       }
@@ -9782,8 +9810,8 @@
               document.body.removeChild(ta);
             }
             if ($u("importStatusLine")) {
-              $u("importStatusLine").textContent = homeAgentProfile === "precision"
-                ? "已复制 Agent 弱模型高精度全流程口令，直接粘贴到桌面端 AI Agent 即可自动调用本程序"
+              $u("importStatusLine").textContent = (homeAgentProfile === "workbuddy" || homeAgentProfile === "precision")
+                ? "已复制 Agent 弱模型高精度全流程口令（适配 Qoder / WorkBuddy / 千问 / DeepSeek），直接粘贴到桌面端 AI Agent 即可自动调用本程序"
                 : "已复制 Agent 强模型全流程口令，直接粘贴到桌面端 AI Agent 即可自动调用本程序";
             }
             copyFullBtn.textContent = "已复制口令";

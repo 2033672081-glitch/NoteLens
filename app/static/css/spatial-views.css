@@ -1415,7 +1415,7 @@ button.sp-halo:hover:not(:disabled) {
 .compare-pane-tag {
   position: sticky;
   align-self: flex-start;
-  top: 0;
+  top: -24px;
   left: 0;
   margin-top: -26px;
   margin-bottom: 8px;
@@ -1425,15 +1425,43 @@ button.sp-halo:hover:not(:disabled) {
   letter-spacing: 0.06em;
   padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(240, 247, 249, 0.94);
+  background: rgba(240, 247, 249, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(20, 60, 76, 0.10);
   color: var(--sp-ink-600);
   z-index: 6;
+  pointer-events: none;
+  user-select: none;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  filter: blur(0px);
+  will-change: opacity, transform, filter;
+  transition:
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.24s ease;
 }
 .compare-pane-tag.out {
   background: rgba(13, 148, 136, 0.12);
   border-color: rgba(13, 148, 136, 0.25);
   color: var(--sp-teal-700);
+}
+.compare-pane.tags-hidden .compare-pane-tag {
+  opacity: 0;
+  transform: translate3d(0, -12px, 0) scale(0.95);
+  filter: blur(2.5px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .compare-pane-tag,
+  .compare-scrub-badge {
+    transition: opacity 0.16s ease;
+  }
+  .compare-pane.tags-hidden .compare-pane-tag,
+  .compare-stage-scrub.tags-hidden .compare-scrub-badge {
+    transform: none;
+    filter: none;
+  }
 }
 
 /* Optical Wipe Scrub Stage (Zoomable Scrollable Viewport + Aligned Canvas) */
@@ -1573,6 +1601,18 @@ button.sp-halo:hover:not(:disabled) {
   color: var(--sp-ink-600);
   z-index: 7;
   pointer-events: none;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  filter: blur(0px);
+  transition:
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.24s ease;
+}
+.compare-stage-scrub.tags-hidden .compare-scrub-badge {
+  opacity: 0;
+  transform: translate3d(0, -10px, 0) scale(0.95);
+  filter: blur(2.5px);
 }
 .compare-scrub-badge.left { left: 12px; }
 .compare-scrub-badge.right { right: 12px; color: var(--sp-teal-700); }

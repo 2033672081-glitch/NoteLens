@@ -679,9 +679,11 @@ def fix_unexpected_clefs(
     if fixed_spans:
         if prev_xml_path is not None:
             shutil.copy2(merged_xml_path, prev_xml_path)
-        tmp_xml = merged_xml_path.with_suffix(".musicxml.tmp")
+        from app.step4_omr.schema import safe_replace, unique_tmp_path
+
+        tmp_xml = unique_tmp_path(merged_xml_path)
         tree.write(tmp_xml, encoding="utf-8", xml_declaration=True)
-        os.replace(tmp_xml, merged_xml_path)
+        safe_replace(tmp_xml, merged_xml_path)
 
     return {
         "fixed_spans": fixed_spans,

@@ -4025,10 +4025,10 @@ def run_step3_cropping(
             final_overrides_map[ok] = ov
     final_overrides_map.update(remapped_overrides_map)
     if overrides_remapped or len(final_overrides_map) != len(overrides_map):
+        from app.step4_omr.schema import atomic_write_json as _atomic_write_json
+
         ov_p = out_dir / "step3_overrides.json"
-        ov_tmp = ov_p.with_suffix(".json.tmp")
-        ov_tmp.write_text(json.dumps(final_overrides_map, ensure_ascii=False, indent=2), encoding="utf-8")
-        _os.replace(ov_tmp, ov_p)
+        _atomic_write_json(ov_p, final_overrides_map)
 
     layout_doc: dict[str, Any] = {
         "schema_version": "step3_v1",
@@ -4058,10 +4058,10 @@ def run_step3_cropping(
         "pages": pages_out,
     }
     _recompute_step3_layout_counts(layout_doc)
+    from app.step4_omr.schema import atomic_write_json as _atomic_write_json
+
     lay_p = out_dir / "step3_page_layout.json"
-    lay_tmp = lay_p.with_suffix(".json.tmp")
-    lay_tmp.write_text(json.dumps(layout_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    _os.replace(lay_tmp, lay_p)
+    _atomic_write_json(lay_p, layout_doc)
     return layout_doc
 
 
@@ -4262,12 +4262,49 @@ def apply_step3_barline_override(
     else:
         saved_sys: dict[str, list[float]] = {}
         in_map = systems_xs if isinstance(systems_xs, dict) else {}
+        page_gray_ai: np.ndarray | None = None
+        if source == "ai":
+            raw_fname = str(target_page.get("raw_file") or f"page_{int(page_no):03d}.png")
+            raw_p = out_dir / "pages_raw" / raw_fname
+            if raw_p.is_file():
+                try:
+                    page_gray_ai = np.asarray(Image.open(raw_p).convert("L"), dtype=np.uint8)
+                except Exception:
+                    page_gray_ai = None
+
+        def _snap_ai_barline_xs(xs_in: list[float], sy_obj: dict[str, Any], snap_r: int = 45) -> list[float]:
+            if page_gray_ai is None or len(xs_in) < 3:
+                return xs_in
+            ph_img, pw_img = page_gray_ai.shape[:2]
+            sy0 = max(0, int(round(float(sy_obj.get("y0") or 0.0))))
+            sy1 = min(ph_img, int(round(float(sy_obj.get("y1") or 0.0))))
+            if sy1 <= sy0 + 20:
+                return xs_in
+            band = (page_gray_ai[sy0:sy1, :] < 185).astype(np.uint8)
+            out_xs = list(xs_in)
+            for idx_b in range(1, len(out_xs) - 1):
+                cx0 = int(round(out_xs[idx_b]))
+                lo = max(int(round(out_xs[idx_b - 1])) + 12, cx0 - snap_r, 1)
+                hi = min(int(round(out_xs[idx_b + 1])) - 12, cx0 + snap_r, pw_img - 2)
+                if hi <= lo:
+                    continue
+                # 3px horizontal max bridges 1px scan skew across tall grand-staff barlines
+                win = band[:, lo - 1 : hi + 2]
+                col_hit = np.maximum(np.maximum(win[:, :-2], win[:, 1:-1]), win[:, 2:])
+                ratios = col_hit.mean(axis=0)
+                best_off = int(np.argmax(ratios - 0.004 * np.abs(np.arange(lo, hi + 1) - cx0)))
+                if float(ratios[best_off]) >= 0.55:
+                    out_xs[idx_b] = float(lo + best_off)
+            return out_xs
+
         for sy in (target_page.get("systems") or []):
             sidx_str = str(sy.get("system_idx"))
             if "auto_barline_xs" not in sy:
                 sy["auto_barline_xs"] = list(sy.get("barline_xs") or [])
             if sidx_str in in_map and isinstance(in_map[sidx_str], list):
                 clean_xs = _sanitize_barline_xs(in_map[sidx_str], page_w)
+                if source == "ai":
+                    clean_xs = _sanitize_barline_xs(_snap_ai_barline_xs(clean_xs, sy), page_w)
                 if len(clean_xs) < 2:
                     raise ValueError(f"系统 S{sidx_str} 至少需要保留左右边界 2 条小节线")
                 sy["barline_xs"] = clean_xs
@@ -4700,11 +4737,10 @@ def _load_crop_memory(memory_path: Path | None = None) -> dict[str, Any]:
 
 
 def _save_crop_memory(doc: dict[str, Any], memory_path: Path | None = None) -> None:
+    from app.step4_omr.schema import atomic_write_json
+
     mp = memory_path or _STEP3_MEMORY_PATH
-    mp.parent.mkdir(parents=True, exist_ok=True)
-    tmp_p = mp.with_suffix(".json.tmp")
-    tmp_p.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_p, mp)
+    atomic_write_json(mp, doc)
 
 
 def _classify_flipped_blob_shape(
@@ -5597,9 +5633,9 @@ def triage_step3_doubts_with_llm(
         return None, None
 
     def _atomic_write_json(path: Path, payload: Any) -> None:
-        tmp_p = path.with_suffix(path.suffix + ".tmp")
-        tmp_p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp_p, path)
+        from app.step4_omr.schema import atomic_write_json
+
+        atomic_write_json(path, payload)
 
     with _locked():
         if not layout_path.is_file():
@@ -6760,9 +6796,9 @@ def skip_step3_review(
         sym_fixed_total += int(sym_res.get("fixed_dups", 0)) + int(sym_res.get("fixed_drops", 0))
 
     _recompute_step3_layout_counts(layout_doc)
-    tmp_p = layout_path.with_suffix(".json.tmp")
-    tmp_p.write_text(json.dumps(layout_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_p, layout_path)
+    from app.step4_omr.schema import atomic_write_json
+
+    atomic_write_json(layout_path, layout_doc)
 
     return {
         "skipped_units": skipped_units,

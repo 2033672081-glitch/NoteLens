@@ -115,16 +115,29 @@ def _inject_detected_clefs_into_measures(
         for sm in u4a_first.get("staves_matched") or []:
             st_idx_1 = int(sm.get("staff_local_idx") or 1)
             sk = st_idx_1 - 1
-            if 0 <= sk < len(init_staves) and _is_valid_clef_code(sm.get("detected_clef")) and st_idx_1 not in tab_staff_idxs:
-                init_staves[sk]["clef"] = str(sm["detected_clef"])
+            _eff_cl = sm.get("effective_clef") or sm.get("detected_clef")
+            if 0 <= sk < len(init_staves) and _is_valid_clef_code(_eff_cl) and st_idx_1 not in tab_staff_idxs:
+                init_staves[sk]["clef"] = str(_eff_cl)
+            _eff_kf = sm.get("effective_key_fifths")
+            if 0 <= sk < len(init_staves) and _eff_kf is not None and st_idx_1 not in tab_staff_idxs:
+                try:
+                    init_staves[sk]["key_fifths"] = int(_eff_kf)
+                except (TypeError, ValueError):
+                    pass
         if vlm_first and items and items[0][1].get("measures"):
             m1_attrs = items[0][1]["measures"][0].get("attributes_changes") or []
             for a in m1_attrs:
-                if isinstance(a, dict) and int(a.get("at_event_idx") or 0) <= 0 and _is_valid_clef_code(a.get("clef")):
+                if isinstance(a, dict) and int(a.get("at_event_idx") or 0) <= 0:
                     st_idx_1 = int(a.get("staff") or 1)
                     sk = st_idx_1 - 1
                     if 0 <= sk < len(init_staves) and st_idx_1 not in tab_staff_idxs:
-                        init_staves[sk]["clef"] = str(a["clef"])
+                        if _is_valid_clef_code(a.get("clef")):
+                            init_staves[sk]["clef"] = str(a["clef"])
+                        if a.get("fifths") is not None:
+                            try:
+                                init_staves[sk]["key_fifths"] = int(a["fifths"])
+                            except (TypeError, ValueError):
+                                pass
 
     all_ms: list[dict[str, Any]] = []
     cur_clef: dict[int, str] = {k + 1: init_staves[k]["clef"] for k in range(len(init_staves))}
@@ -434,10 +447,11 @@ def compile_preview_musicxml(
             expanded_groups.append((tk, base_pid, base_name, items))
 
     from app.i18n import export_filename_tags, sanitize_filename_part
+    from app.paths import fs_path, safe_stem_cap
 
     raw_pdf_p = str(step2.get("pdf_path") or "").strip()
     raw_stem = Path(raw_pdf_p).stem if raw_pdf_p else re.sub(r"_\d{8}_\d{6}_[0-9a-fA-F]{6,}$", "", out_dir.parent.name)
-    export_stem = re.sub(r'[\\/:*?"<>|]+', "_", raw_stem).strip(" ._") or "score"
+    export_stem = safe_stem_cap(re.sub(r'[\\/:*?"<>|]+', "_", raw_stem).strip(" ._") or "score", max_len=40)
     _ftags = export_filename_tags()
     status_tag = sanitize_filename_part(
         _ftags["playback_normalized"] if normalize_playback_terms else _ftags["original_text"]
@@ -445,8 +459,8 @@ def compile_preview_musicxml(
     step4_draft_tag = sanitize_filename_part(_ftags["step4_draft"])
     step4_prefix_tag = sanitize_filename_part(_ftags["step4_prefix"])
     step4_full_tag = sanitize_filename_part(_ftags["step4_draft_full"])
-    for old_xml in out_dir.glob("*.musicxml"):
-        old_xml.unlink(missing_ok=True)
+    for old_xml in fs_path(out_dir).glob("*.musicxml"):
+        fs_path(old_xml).unlink(missing_ok=True)
 
     outputs: list[dict[str, Any]] = []
     part_specs_all: list[dict[str, Any]] = []
@@ -533,7 +547,7 @@ def compile_preview_musicxml(
             else f"{export_stem}_{step4_prefix_tag}_{tk.replace('|', '_')}.musicxml"
         )
         xml_path = out_dir / fname
-        xml_path.write_text(xml_str, encoding="utf-8")
+        fs_path(xml_path).write_text(xml_str, encoding="utf-8")
         outputs.append({
             "track_key": tk,
             "part_name": part_name,
@@ -553,7 +567,7 @@ def compile_preview_musicxml(
             full_meta, part_specs_all, normalize_playback_terms=normalize_playback_terms, layout_plan=full_lp
         )
         full_path = out_dir / f"{export_stem}_{step4_full_tag}_{status_tag}.musicxml"
-        full_path.write_text(full_xml, encoding="utf-8")
+        fs_path(full_path).write_text(full_xml, encoding="utf-8")
         outputs.append({
             "track_key": "FULL_SCORE",
             "part_name": f"Full Score ({len(part_specs_all)} parts)",

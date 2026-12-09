@@ -120,6 +120,7 @@ def verify_measure(
     is_tab_pair: bool = False,
     tab_lines: int = 0,
     part_name: str = "",
+    strict_tab_octave: bool = False,
 ) -> dict[str, Any]:
     """Run deterministic arithmetic & notation checks on a single measure."""
     from app.music_techniques import parse_chord_symbol
@@ -131,6 +132,11 @@ def verify_measure(
     if eff_tab_lines <= 0 and is_tab_pair:
         eff_tab_lines = 4 if "bass" in (part_name or "").lower() else 6
     tab_tuning = default_tab_tuning(eff_tab_lines, part_name) if eff_tab_lines > 0 else None
+    _pname_low = str(part_name or "").lower()
+    _is_oct_down_tab = (
+        any(k in _pname_low for k in ("guitar", "bass", "吉他", "贝斯", "贝司"))
+        and not any(k in _pname_low for k in ("ukulele", "banjo", "mandolin", "尤克里里", "班卓", "曼陀林"))
+    )
 
     unmeasured = bool(m_obj.get("unmeasured"))
     ts_str = str(m_obj.get("time_sig") or active_ts_str or "").strip() or None
@@ -360,10 +366,20 @@ def verify_measure(
                             if t_midi is not None:
                                 if is_tab_pair and ev_staff == 2 and not ev.get("grace"):
                                     tab_entries_by_off.setdefault(onset_q, []).append((vid, ei, s_num, f_num, t_midi, ev_bend))
-                                valid_midis = {t_midi, t_midi + 12}
-                                if ev_bend > 0:
-                                    valid_midis.update({t_midi + ev_bend, t_midi + ev_bend + 12})
+                                if strict_tab_octave and _is_oct_down_tab:
+                                    valid_midis = {t_midi}
+                                    if ev_bend > 0:
+                                        valid_midis.add(t_midi + ev_bend)
+                                else:
+                                    valid_midis = {t_midi, t_midi + 12}
+                                    if ev_bend > 0:
+                                        valid_midis.update({t_midi + ev_bend, t_midi + ev_bend + 12})
                                 if note_midi is not None and note_midi not in valid_midis:
+                                    _oct_hint = (
+                                        "（吉他/贝斯 S2 的 pitch 须填比 S1 低 1 个八度的实音，例如 S1=G4 时 S2=G3）"
+                                        if (strict_tab_octave and _is_oct_down_tab and note_midi == t_midi + 12)
+                                        else ""
+                                    )
                                     issues.append({
                                         "code": "tab_pitch_mismatch",
                                         "severity": "hard",
@@ -375,8 +391,8 @@ def verify_measure(
                                         "expected_midi": t_midi,
                                         "actual_midi": note_midi,
                                         "message": (
-                                            f"声部 {vid} 第 {ei + 1} 音 TAB({s_num}弦{f_num}品 -> MIDI {t_midi})"
-                                            f" 与音高 {p_str}(MIDI {note_midi}) 数学不匹配"
+                                            f"声部 {vid} 第 {ei + 1} 音 TAB({s_num}弦{f_num}品 -> 实音 MIDI {t_midi})"
+                                            f" 与音高 {p_str}(MIDI {note_midi}) 数学不匹配{_oct_hint}"
                                         ),
                                     })
 
@@ -415,10 +431,20 @@ def verify_measure(
             if not s1_midis:
                 continue
             for vid, ei, s_num, f_num, t_midi, ev_bend in t_list:
-                cand_midis = {t_midi, t_midi + 12}
-                if ev_bend > 0:
-                    cand_midis.update({t_midi + ev_bend, t_midi + ev_bend + 12})
+                if strict_tab_octave and _is_oct_down_tab:
+                    cand_midis = {t_midi + 12}
+                    if ev_bend > 0:
+                        cand_midis.add(t_midi + ev_bend + 12)
+                else:
+                    cand_midis = {t_midi, t_midi + 12}
+                    if ev_bend > 0:
+                        cand_midis.update({t_midi + ev_bend, t_midi + ev_bend + 12})
                 if not (cand_midis & s1_midis):
+                    _oct_high_tip = (
+                        f"（你写的 {s_num}弦{f_num}品 偏高了 1 个八度！吉他/贝斯 S1 记谱比 S2 实音高 1 个八度，请改用低 1 个八度把位并对照图上实际印刷品格数字）"
+                        if (strict_tab_octave and _is_oct_down_tab and t_midi in s1_midis)
+                        else ""
+                    )
                     issues.append({
                         "code": "tab_pair_pitch_mismatch",
                         "severity": "hard",
@@ -430,8 +456,8 @@ def verify_measure(
                         "expected_midi": t_midi,
                         "staff1_midis": sorted(s1_midis),
                         "message": (
-                            f"第 {float(off_q) + 1.0:.3g} 拍 TAB({s_num}弦{f_num}品 -> MIDI {t_midi}) "
-                            f"与五线谱(Staff 1 MIDI {sorted(s1_midis)}) 音高数学冲突"
+                            f"第 {float(off_q) + 1.0:.3g} 拍 TAB({s_num}弦{f_num}品 -> 实音 MIDI {t_midi}) "
+                            f"与五线谱(Staff 1 记谱 MIDI {sorted(s1_midis)}) 音高数学冲突{_oct_high_tip}"
                         ),
                     })
 
@@ -759,7 +785,12 @@ def verify_and_balance_track_spans(
                 if ev.get("slurs"):
                     cleaned_slurs = []
                     for sl in ev["slurs"]:
-                        if not isinstance(sl, dict):
+                        if isinstance(sl, str):
+                            _st_s = sl.strip().lower()
+                            if _st_s not in ("start", "stop", "continue"):
+                                continue
+                            sl = {"type": _st_s, "number": 1}
+                        elif not isinstance(sl, dict):
                             continue
                         st = str(sl.get("type") or "").lower()
                         sn = int(sl.get("number") or 1)

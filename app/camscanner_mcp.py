@@ -55,10 +55,9 @@ def _load_store() -> dict[str, Any]:
 
 
 def _save_store(data: dict[str, Any]) -> None:
-    _OAUTH_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _OAUTH_STORE_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(_OAUTH_STORE_PATH)
+    from app.step4_omr.schema import atomic_write_json
+
+    atomic_write_json(_OAUTH_STORE_PATH, data)
 
 
 def _load_tools_cache() -> list[dict[str, Any]]:
@@ -72,10 +71,9 @@ def _load_tools_cache() -> list[dict[str, Any]]:
 
 
 def _save_tools_cache(tools: list[dict[str, Any]]) -> None:
-    _TOOLS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _TOOLS_CACHE_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(tools, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(_TOOLS_CACHE_PATH)
+    from app.step4_omr.schema import atomic_write_json
+
+    atomic_write_json(_TOOLS_CACHE_PATH, tools)
 
 
 def _http_request(

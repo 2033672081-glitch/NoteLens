@@ -291,7 +291,13 @@ def _sanitize_voice_beams_inplace(
     }
     is_cross_staff_voice = len(beamable_staves) > 1
 
-    if unmeasured or has_lyrics or is_cross_staff_voice:
+    has_explicit_beams = any(
+        isinstance(ev.get("beams"), (dict, list)) and bool(ev.get("beams"))
+        for ev in evs
+        if not ev.get("grace") and not ev.get("chord")
+    )
+
+    if has_lyrics or ((unmeasured or is_cross_staff_voice) and has_explicit_beams):
         # Preserve VLM grouping while enforcing strict legality (no cross-rest beams, valid levels 1..L)
         groups: list[list[int]] = []
         cur_group: list[int] = []
@@ -345,13 +351,76 @@ def _sanitize_voice_beams_inplace(
             _apply_beam_levels_to_group(evs, grp, unify_stems=(unify_stems and not is_cross_staff_voice), clef_code=clef_code)
         return
 
+    # Cross-staff alternating voice without explicit VLM beams (e.g. Ravel cadenza waterfalls):
+    # Automatically group each alternating staff cycle (e.g. S2 chord -> S1 4 notes) under one clean cross-staff beam
+    # and orient upper-staff stems down / lower-staff stems up so the beam sits cleanly in the middle corridor!
+    if is_cross_staff_voice and not has_explicit_beams:
+        groups = []
+        cur_group = []
+        grp_start_st: int | None = None
+        grp_crossed = False
+
+        def _flush_cs() -> None:
+            nonlocal cur_group, grp_start_st, grp_crossed
+            if len(cur_group) >= 2:
+                groups.append(cur_group)
+            else:
+                for idx in cur_group:
+                    evs[idx].pop("beams", None)
+            cur_group = []
+            grp_start_st = None
+            grp_crossed = False
+
+        for i, ev in enumerate(evs):
+            if ev.get("chord"):
+                ev.pop("beams", None)
+                continue
+            if ev.get("grace"):
+                continue
+            kind = str(ev.get("kind") or "note").lower()
+            ntype = str(ev.get("type") or "quarter").lower()
+            max_lvl = BEAM_LEVEL_BY_TYPE.get(ntype, 0)
+            _, ev_trem_type = parse_tremolo(ev)
+            if kind != "note" or max_lvl == 0 or ev_trem_type in ("start", "stop"):
+                ev.pop("beams", None)
+                _flush_cs()
+                continue
+            ev_st = int(ev.get("staff") or 1)
+            if cur_group:
+                if (grp_crossed and ev_st == grp_start_st) or (not grp_crossed and len(cur_group) >= 8):
+                    _flush_cs()
+            if not cur_group:
+                grp_start_st = ev_st
+                grp_crossed = False
+            elif ev_st != grp_start_st:
+                grp_crossed = True
+            cur_group.append(i)
+        _flush_cs()
+        for grp in groups:
+            st_in_grp = {int(evs[idx].get("staff") or 1) for idx in grp}
+            is_cs_grp = len(st_in_grp) >= 2
+            _apply_beam_levels_to_group(evs, grp, unify_stems=(unify_stems and not is_cs_grp), clef_code=clef_code)
+            if is_cs_grp:
+                top_st, bot_st = min(st_in_grp), max(st_in_grp)
+                for idx in grp:
+                    ev_s = int(evs[idx].get("staff") or 1)
+                    if not evs[idx].get("stem"):
+                        evs[idx]["stem"] = "down" if ev_s == top_st else ("up" if ev_s == bot_st else "down")
+                    # Also propagate stem direction onto chord tones immediately following idx
+                    ch_j = idx + 1
+                    while ch_j < len(evs) and evs[ch_j].get("chord"):
+                        if not evs[ch_j].get("stem"):
+                            evs[ch_j]["stem"] = evs[idx]["stem"]
+                        ch_j += 1
+        return
+
     # Standard Metric Beat Beaming (音值组合法)
     has_sub_eighth = any(
         BEAM_LEVEL_BY_TYPE.get(str(ev.get("type") or "").lower(), 0) >= 2
         for ev in evs
         if not ev.get("grace") and not ev.get("chord") and str(ev.get("kind") or "note").lower() == "note"
     )
-    beat_unit = _beat_group_unit_for_meter(ts_parsed, has_sub_eighth)
+    beat_unit = (Fraction(1, 2) if has_sub_eighth else Fraction(1, 1)) if unmeasured else _beat_group_unit_for_meter(ts_parsed, has_sub_eighth)
 
     groups = []
     cur_group = []
@@ -420,6 +489,87 @@ def _sanitize_voice_beams_inplace(
         _apply_beam_levels_to_group(evs, grp, unify_stems=unify_stems, clef_code=clef_code)
 
 
+def _auto_infer_tuplet_actions_inplace(evs: list[dict[str, Any]]) -> None:
+    """When a contiguous run of notes/rests carries `tuplet: {"actual": A, "normal": N}` without
+    explicit `action: "start"/"stop"`, partition the run into standard tuplet groups (each summing
+    to `actual * base_unit` written duration) and stamp `action="start"` / `action="stop"`.
+    Prevents metric beat beaming from slicing 6:4 sextuplets or 3:2 triplets across beat lines
+    and ensures `<tuplet type="start/stop"/>` numerals/brackets always emit cleanly."""
+    prim_idxs = [
+        i for i, ev in enumerate(evs)
+        if isinstance(ev, dict) and not ev.get("chord") and not ev.get("grace")
+    ]
+    if not prim_idxs:
+        return
+
+    def _written_q(ev: dict[str, Any]) -> Fraction:
+        t_s = str(ev.get("type") or "quarter").strip().lower()
+        base = TYPE_TO_QUARTERS.get(t_s, Fraction(1, 1))
+        d_n = int(ev.get("dots") or 0)
+        if d_n == 1:
+            base *= Fraction(3, 2)
+        elif d_n == 2:
+            base *= Fraction(7, 4)
+        return base
+
+    def _tup_key(ev: dict[str, Any]) -> tuple[int, int] | None:
+        tp = ev.get("tuplet")
+        if not isinstance(tp, dict):
+            return None
+        try:
+            a = int(tp.get("actual") or 0)
+            n = int(tp.get("normal") or 0)
+        except (TypeError, ValueError):
+            return None
+        return (a, n) if (a >= 2 and n >= 1 and a != n) else None
+
+    pos = 0
+    while pos < len(prim_idxs):
+        k0 = _tup_key(evs[prim_idxs[pos]])
+        if k0 is None:
+            pos += 1
+            continue
+        end = pos + 1
+        while end < len(prim_idxs) and _tup_key(evs[prim_idxs[end]]) == k0:
+            end += 1
+        run = prim_idxs[pos:end]
+        pos = end
+
+        # Respect explicit author/VLM start/stop boundaries if already present
+        if any(
+            str((evs[idx].get("tuplet") or {}).get("action") or "").strip().lower() in ("start", "stop")
+            for idx in run
+        ):
+            continue
+
+        actual_n, _normal_n = k0
+        nt_raw = str((evs[run[0]].get("tuplet") or {}).get("normal_type") or "").strip().lower()
+        if nt_raw and nt_raw in TYPE_TO_QUARTERS:
+            base_unit = TYPE_TO_QUARTERS[nt_raw]
+        else:
+            base_unit = min(_written_q(evs[idx]) for idx in run)
+        target_written = base_unit * actual_n
+        if target_written <= 0:
+            continue
+
+        grp_start = 0
+        acc_w = Fraction(0, 1)
+        for r_i, ev_idx in enumerate(run):
+            acc_w += _written_q(evs[ev_idx])
+            if acc_w >= target_written - Fraction(1, 1024) or r_i == len(run) - 1:
+                if r_i > grp_start:
+                    s_ev = evs[run[grp_start]]
+                    e_ev = evs[run[r_i]]
+                    s_ev["tuplet"] = dict(s_ev["tuplet"])
+                    e_ev["tuplet"] = dict(e_ev["tuplet"])
+                    s_ev["tuplet"]["action"] = "start"
+                    s_ev["tuplet"].setdefault("number", 1)
+                    e_ev["tuplet"]["action"] = "stop"
+                    e_ev["tuplet"].setdefault("number", 1)
+                grp_start = r_i + 1
+                acc_w = Fraction(0, 1)
+
+
 def sanitize_measures_ties_and_beams(
     measures: list[dict[str, Any]],
     *,
@@ -442,15 +592,30 @@ def sanitize_measures_ties_and_beams(
         unmeasured = bool(m.get("unmeasured"))
         voices_m = _iter_measure_voices(m)
         # Count voices per staff in this measure to know whether stem unification is safe
-        voices_per_staff: dict[int, int] = {}
+        voices_by_staff_m: dict[int, list[dict[str, Any]]] = {}
         for v in voices_m:
             st_k = int(v.get("default_staff") or 1)
-            voices_per_staff[st_k] = voices_per_staff.get(st_k, 0) + 1
+            voices_by_staff_m.setdefault(st_k, []).append(v)
+        voices_per_staff: dict[int, int] = {st_k: len(vlist) for st_k, vlist in voices_by_staff_m.items()}
+
+        # On multi-voice single staves (e.g. piano RH v1 melody + v2 32nds, or LH v5 chords + v6 bass),
+        # assign default explicit stem direction ("up" for upper voice, "down" for lower voice) whenever
+        # omitted so engraving engines never collide or flip stems awkwardly.
+        for st_k, vlist in voices_by_staff_m.items():
+            if len(vlist) >= 2:
+                vlist_sorted = sorted(vlist, key=lambda vv: int(vv.get("voice") or 1))
+                for v_pos, v_obj in enumerate(vlist_sorted):
+                    def_stem = "up" if v_pos == 0 else "down"
+                    for ev_s in (v_obj.get("events") or []):
+                        if isinstance(ev_s, dict) and str(ev_s.get("kind") or "note").lower() == "note" and not ev_s.get("grace"):
+                            if str(ev_s.get("type") or "").lower() != "whole" and not ev_s.get("stem"):
+                                ev_s["stem"] = def_stem
 
         for v in voices_m:
             evs = v.get("events")
             st_k = int(v.get("default_staff") or 1)
             if isinstance(evs, list) and evs:
+                _auto_infer_tuplet_actions_inplace(evs)
                 _sanitize_voice_beams_inplace(
                     evs,
                     ts_parsed=active_ts_parsed,
@@ -491,14 +656,15 @@ def sanitize_measures_ties_and_beams(
             )
             for ev in grp:
                 ties = [str(t).strip().lower() for t in (ev.get("ties") or [])]
-                if not ties:
-                    continue
                 is_note = str(ev.get("kind") or "note").lower() == "note"
                 p = str(ev.get("pitch") or "").strip().upper()
+                has_incoming = bool(is_note and p and p in valid_next_pitches[oi])
+                if not ties and not has_incoming:
+                    continue
                 new_ties: list[str] = []
-                if "stop" in ties:
-                    if is_note and p and p in valid_next_pitches[oi]:
-                        new_ties.append("stop")
+                # Auto-close any valid incoming tie on matching pitch so a valid 'start' never becomes dangling!
+                if has_incoming:
+                    new_ties.append("stop")
                 if "start" in ties:
                     if is_note and p and p in next_pitches:
                         new_ties.append("start")
@@ -661,9 +827,12 @@ def _dedupe_voice_ids(voices: list[dict[str, Any]], n_staves: int) -> list[tuple
 def _normalize_direction_dict(d: dict[str, Any]) -> dict[str, Any]:
     """Accept both flat {'type':'dynamics','val':'pp'} and nested {'dynamics':['pp']} / {'words':'Très doux'} / {'octave_shift':{...}}."""
     if d.get("type"):
-        if "value" in d and "val" not in d:
+        if "value" in d and ("val" not in d or ("text" not in d and str(d.get("type") or "").lower() in ("words", "rehearsal"))):
             out = dict(d)
-            out["val"] = out["value"]
+            if "val" not in out:
+                out["val"] = out["value"]
+            if str(out.get("type") or "").lower() in ("words", "rehearsal") and "text" not in out:
+                out["text"] = out["value"]
             return out
         return d
     out = dict(d)
@@ -813,9 +982,16 @@ def _emit_single_direction(
     if not dtype:
         return
 
-    placement = str(d.get("placement") or ("above" if dtype in ("metronome", "rehearsal", "octave_shift", "octave-shift") else "below")).strip().lower()
+    if dtype in ("octave_shift", "octave-shift"):
+        _ot_pl = str(d.get("shift_type") or d.get("val") or "").strip().lower()
+        _def_pl = "below" if _ot_pl == "up" else "above"
+    elif dtype in ("metronome", "rehearsal"):
+        _def_pl = "above"
+    else:
+        _def_pl = "below"
+    placement = str(d.get("placement") or _def_pl).strip().lower()
     if placement not in ("above", "below"):
-        placement = "below"
+        placement = _def_pl
 
     dir_attrs: dict[str, str] = {"placement": placement}
     if d.get("directive") or dtype == "metronome":
@@ -931,10 +1107,11 @@ def _emit_single_direction(
         if ot not in ("up", "down", "stop", "continue"):
             ot = "stop"
         dt = ET.SubElement(dir_el, "direction-type")
+        _oct_num = int(d["number"]) if d.get("number") is not None else max(1, min(6, staff_num))
         ET.SubElement(
             dt,
             "octave-shift",
-            {"type": ot, "number": str(d.get("number", 1)), "size": str(d.get("size", 8))},
+            {"type": ot, "number": str(_oct_num), "size": str(d.get("size", 8))},
         )
     elif dtype == "dashes":
         dt_val = str(d.get("dash_type") or d.get("val") or "start").strip().lower()
@@ -1412,7 +1589,12 @@ def _sanitize_and_renumber_slurs(measures: list[dict[str, Any]], *, max_slur_bar
                 if ev.get("slurs"):
                     all_note_evs.append(ev)
                     for sl in ev.get("slurs") or []:
-                        if not isinstance(sl, dict):
+                        if isinstance(sl, str):
+                            st = sl.strip().lower()
+                            if st not in ("start", "stop", "continue"):
+                                continue
+                            sl = {"type": st, "number": 1}
+                        elif not isinstance(sl, dict):
                             continue
                         st = str(sl.get("type") or "").strip().lower()
                         sn = int(sl.get("number") or 1)
@@ -1718,6 +1900,18 @@ def _append_note_el(
         ET.SubElement(note_el, "voice").text = str(voice_id)
         if n_staves > 1:
             ET.SubElement(note_el, "staff").text = str(staff_num)
+        mr_ferm = ev.get("fermata")
+        if not mr_ferm:
+            for _src_k in ("articulations", "ornaments"):
+                if any(str(x).strip().lower() == "fermata" for x in (ev.get(_src_k) or [])):
+                    mr_ferm = True
+                    break
+        if mr_ferm:
+            not_el = ET.SubElement(note_el, "notations")
+            f_shape = str(mr_ferm).strip().lower()
+            f_el = ET.SubElement(not_el, "fermata", {"type": "upright"})
+            if f_shape in VALID_FERMATA_SHAPES:
+                f_el.text = f_shape
         return dur_int
 
     drum_inst_id: str | None = None
@@ -1753,6 +1947,11 @@ def _append_note_el(
             step, alter, octave = parse_pitch(p_str)
         except ValueError:
             step, alter, octave = "C", 0.0, 4
+        # Guard: if an agent wrote pitch="E5" + accidental="flat-flat" (omitting bb/# from pitch string),
+        # reconcile <alter> from the explicit printed accidental so playback & notation stay consistent.
+        _acc_rec = _normalize_accidental(ev.get("accidental"))
+        if abs(alter) < 1e-6 and _acc_rec in ("sharp", "flat", "flat-flat", "double-sharp"):
+            alter = {"sharp": 1.0, "flat": -1.0, "flat-flat": -2.0, "double-sharp": 2.0}[_acc_rec]
         if octave_shift_offset:
             octave = max(0, min(9, octave + int(octave_shift_offset)))
         p_el = ET.SubElement(note_el, "pitch")
@@ -1850,7 +2049,12 @@ def _append_note_el(
                 ET.SubElement(note_el, "beam", {"number": str(b_num)}).text = bv
 
     # Notations block
-    slurs = [s for s in (ev.get("slurs") or []) if isinstance(s, dict) and s.get("type") in ("start", "stop", "continue")]
+    slurs: list[dict[str, Any]] = []
+    for _sl in (ev.get("slurs") or []):
+        if isinstance(_sl, dict) and _sl.get("type") in ("start", "stop", "continue"):
+            slurs.append(_sl)
+        elif isinstance(_sl, str) and _sl.strip().lower() in ("start", "stop", "continue"):
+            slurs.append({"type": _sl.strip().lower(), "number": 1})
     arts = [str(a).strip().lower() for a in (ev.get("articulations") or []) if str(a).strip().lower() in VALID_ARTICULATIONS]
     techs: list[Any] = [t for t in (ev.get("technical") or [])]
     # Direct TAB string & fret fields on event
@@ -1864,13 +2068,27 @@ def _append_note_el(
         if al in VALID_TECHNICAL and al not in techs:
             techs.append(al)
 
-    orns = list(ev.get("ornaments") or [])
+    _VALID_ORNS = ("trill-mark", "turn", "delayed-turn", "inverted-turn", "mordent", "inverted-mordent", "schleifer")
+    orns: list[str] = []
+    for _o_raw in list(ev.get("ornaments") or []) + list(ev.get("articulations") or []):
+        _ol = str(_o_raw).strip().lower()
+        if _ol == "trill":
+            _ol = "trill-mark"
+        if _ol in _VALID_ORNS and _ol not in orns:
+            orns.append(_ol)
     trill = ev.get("trill")
+    if trill is True:
+        trill = "single"
     emit_tremolo = (trem_marks is not None) and (not is_chord) and (kind != "rest")
     gliss = ev.get("glissando")
     slide_val = ev.get("slide")
     wavy_val = ev.get("wavy_line")
     fermata = ev.get("fermata")
+    if not fermata:
+        for _src_k in ("articulations", "ornaments"):
+            if any(str(x).strip().lower() == "fermata" for x in (ev.get(_src_k) or [])):
+                fermata = True
+                break
     arpeggiate = ev.get("arpeggiate")
     ev_play_mute = str(ev.get("play_mute") or active_play_mute or "").strip().lower()
 
@@ -1938,6 +2156,8 @@ def _append_note_el(
                     tr_el.text = str(trem_marks)
             for o in orns:
                 on = str(o).strip().lower()
+                if on == "trill-mark" and trill in ("start", "single"):
+                    continue
                 if on in ("trill-mark", "turn", "delayed-turn", "inverted-turn", "mordent", "inverted-mordent", "schleifer"):
                     ET.SubElement(orn_el, on)
         if techs:
@@ -2708,11 +2928,60 @@ def _emit_part_measures(
             st_k = max(1, min(n_staves, int(mc.get("staff") or 1)))
             mid_by_staff_idx.setdefault((st_k, int(mc.get("at_event_idx") or 0)), []).append(mc)
 
+        bar_entry_clef = dict(active_clef)
+        # Pre-scan all voices' chronological clef_before positions so interleaved multi-voice clefs
+        # on the same staff (e.g. v5 G2@1.5, v6 F4@2.0, v5 G2@3.5) never falsely dedup the second G2!
+        clef_timeline_pre: dict[int, list[tuple[int, str]]] = {
+            st_k: [(0, bar_entry_clef.get(st_k, "G2"))]
+            for st_k in range(1, n_staves + 1)
+        }
+        for _, d_st_cl, v_cfg_cl in voices_norm:
+            t_scan = 0
+            for ev_cl in (v_cfg_cl.get("events") or []):
+                if not isinstance(ev_cl, dict):
+                    continue
+                if ev_cl.get("clef_before"):
+                    st_cl = max(1, min(n_staves, int(ev_cl.get("staff") or d_st_cl)))
+                    clef_timeline_pre.setdefault(st_cl, []).append((t_scan, str(ev_cl["clef_before"])))
+                if not ev_cl.get("chord") and not ev_cl.get("grace"):
+                    _dq_cl = event_quarters(ev_cl)
+                    t_scan += max(0, int(round(float(_dq_cl * divisions))))
+        for st_cl in clef_timeline_pre:
+            clef_timeline_pre[st_cl].sort(key=lambda x: x[0])
+
+        def _prev_clef_before(st_num: int, t_div: int) -> str:
+            prev_c = bar_entry_clef.get(st_num, "G2")
+            for t_ev, cl_ev in (clef_timeline_pre.get(st_num) or []):
+                if t_ev < t_div:
+                    prev_c = cl_ev
+            return prev_c
+
+        emitted_clef_at: set[tuple[int, int, str]] = set()
+
+        bar_entry_oct_shift = dict(active_oct_shift)
+        oct_timeline: dict[int, list[tuple[int, int, int]]] = {
+            st_k: [(0, 0, bar_entry_oct_shift.get(st_k, 0))]
+            for st_k in range(1, n_staves + 1)
+        }
+        oct_seq = 1
+
+        def _oct_shift_at(st_num: int, t_div: int) -> int:
+            tl = oct_timeline.get(st_num) or []
+            best_val = bar_entry_oct_shift.get(st_num, 0)
+            best_key = (-1, -1)
+            for t_ev, seq_ev, val_ev in tl:
+                if t_ev <= t_div and (t_ev, seq_ev) >= best_key:
+                    best_key = (t_ev, seq_ev)
+                    best_val = val_ev
+            return best_val
+
         for v_pos, (vid, d_staff, v_cfg) in enumerate(voices_norm):
             if v_pos > 0 and cursor > 0:
                 bk_el = ET.SubElement(m_el, "backup")
                 ET.SubElement(bk_el, "duration").text = str(cursor)
                 cursor = 0
+            voice_oct_shift = dict(bar_entry_oct_shift)
+            voice_emitted_oct_staves: set[int] = set()
 
             evs = list(v_cfg.get("events") or [])
             if not evs:
@@ -2731,6 +3000,29 @@ def _emit_part_measures(
                 cursor += adv
                 total_notes += 1
             else:
+                # Propagate `arpeggiate` across all simultaneous notes in a chord cluster
+                # (standard MusicXML requires `<arpeggiate/>` on every chord tone, even when an
+                # agent only tags the bottom/first note of the rolled chord).
+                _arp_i = 0
+                while _arp_i < len(evs):
+                    if isinstance(evs[_arp_i], dict) and str(evs[_arp_i].get("kind") or "note").lower() == "note" and not evs[_arp_i].get("grace"):
+                        _arp_j = _arp_i + 1
+                        while (
+                            _arp_j < len(evs)
+                            and isinstance(evs[_arp_j], dict)
+                            and str(evs[_arp_j].get("kind") or "note").lower() == "note"
+                            and bool(evs[_arp_j].get("chord"))
+                        ):
+                            _arp_j += 1
+                        if _arp_j - _arp_i >= 2:
+                            _arp_val = next((evs[_k].get("arpeggiate") for _k in range(_arp_i, _arp_j) if evs[_k].get("arpeggiate")), None)
+                            if _arp_val:
+                                for _k in range(_arp_i, _arp_j):
+                                    if not evs[_k].get("arpeggiate"):
+                                        evs[_k] = dict(evs[_k], arpeggiate=_arp_val)
+                        _arp_i = _arp_j
+                    else:
+                        _arp_i += 1
                 pending_after: list[tuple[dict[str, Any], int]] = []
                 active_chord_trem_type: str | None = None
                 for ev_i, ev in enumerate(evs):
@@ -2740,7 +3032,9 @@ def _emit_part_measures(
                     if ev.get("clef_before"):
                         st_k = max(1, min(n_staves, int(ev.get("staff") or d_staff)))
                         new_cl = str(ev["clef_before"])
-                        if new_cl != active_clef.get(st_k):
+                        prev_cl_chrono = _prev_clef_before(st_k, cursor)
+                        if new_cl != prev_cl_chrono and (st_k, cursor, new_cl) not in emitted_clef_at:
+                            emitted_clef_at.add((st_k, cursor, new_cl))
                             active_clef[st_k] = new_cl
                             if cursor == 0 and st_k in bar_start_clef_els:
                                 # Never emit two conflicting clefs at tick 0 on the same staff; update bar-start clef in place
@@ -2755,7 +3049,7 @@ def _emit_part_measures(
                                     ET.SubElement(cl_el, "clef-octave-change").text = str(oct_ch)
                             else:
                                 a_mid = ET.SubElement(m_el, "attributes")
-                                _append_clef_el(a_mid, active_clef[st_k], st_k if n_staves > 1 else None)
+                                _append_clef_el(a_mid, new_cl, st_k if n_staves > 1 else None)
                     for mc in mid_by_staff_idx.pop((d_staff, ev_i), []):
                         st_k = max(1, min(n_staves, int(mc.get("staff") or d_staff)))
                         if mc.get("clef") and str(mc["clef"]) != active_clef.get(st_k):
@@ -2790,7 +3084,15 @@ def _emit_part_measures(
                         # Keep octave_shift anchored to the voice's home staff (d_staff) unless explicitly set
                         # so a cross-staff dip note inside RH voice 1 never leaks 8va onto LH staff 2.
                         d_st_eff = d_staff if _is_octave_shift_dir(d) else ev_staff
-                        _update_octave_shift_state(d, active_oct_shift, default_staff=d_st_eff)
+                        if _is_octave_shift_dir(d):
+                            _prev_oct_snap = dict(voice_oct_shift)
+                            _update_octave_shift_state(d, voice_oct_shift, default_staff=d_st_eff)
+                            _st_target = int(_normalize_direction_dict(d).get("staff") or d_st_eff)
+                            for _st_u in set(list(voice_oct_shift.keys()) + [_st_target]):
+                                if _st_u == _st_target or voice_oct_shift.get(_st_u) != _prev_oct_snap.get(_st_u):
+                                    oct_timeline.setdefault(_st_u, []).append((cursor, oct_seq, voice_oct_shift.get(_st_u, 0)))
+                                    oct_seq += 1
+                                    voice_emitted_oct_staves.add(_st_u)
                         _update_band_playback_state(
                             d, active_play_mute, pending_open_mute, active_inst_ref, d_st_eff, part_id, is_drum_kit
                         )
@@ -2811,7 +3113,11 @@ def _emit_part_measures(
                         cursor += fdiv
                     else:
                         eff_mute = "off" if pending_open_mute.get(ev_staff) else active_play_mute.get(ev_staff)
-                        eff_oct_shift = active_oct_shift.get(ev_staff, 0)
+                        eff_oct_shift = (
+                            voice_oct_shift.get(ev_staff, 0)
+                            if ev_staff in voice_emitted_oct_staves
+                            else _oct_shift_at(ev_staff, cursor)
+                        )
                         if is_bass_tab_part and ev_staff in tab_staff_tunings and ev.get("pitch") and ev.get("string") is not None and ev.get("fret") is not None:
                             try:
                                 _tm = tab_string_fret_to_midi(int(ev["string"]), int(ev["fret"]), tab_staff_tunings[ev_staff])
@@ -2851,7 +3157,15 @@ def _emit_part_measures(
                     next_is_chord = (ev_i + 1 < len(evs)) and bool(evs[ev_i + 1].get("chord"))
                     if not next_is_chord and pending_after:
                         for d, d_st_eff in pending_after:
-                            _update_octave_shift_state(d, active_oct_shift, default_staff=d_st_eff)
+                            if _is_octave_shift_dir(d):
+                                _prev_oct_snap = dict(voice_oct_shift)
+                                _update_octave_shift_state(d, voice_oct_shift, default_staff=d_st_eff)
+                                _st_target = int(_normalize_direction_dict(d).get("staff") or d_st_eff)
+                                for _st_u in set(list(voice_oct_shift.keys()) + [_st_target]):
+                                    if _st_u == _st_target or voice_oct_shift.get(_st_u) != _prev_oct_snap.get(_st_u):
+                                        oct_timeline.setdefault(_st_u, []).append((cursor, oct_seq, voice_oct_shift.get(_st_u, 0)))
+                                        oct_seq += 1
+                                        voice_emitted_oct_staves.add(_st_u)
                             _update_band_playback_state(
                                 d, active_play_mute, pending_open_mute, active_inst_ref, d_st_eff, part_id, is_drum_kit
                             )
@@ -2869,6 +3183,16 @@ def _emit_part_measures(
                 "expected_div": expected_bar_div,
                 "exact": cursor == expected_bar_div,
             })
+
+        # Carry each staff's end-of-measure clef & octave-shift state chronologically into the next measure
+        for st_k in range(1, n_staves + 1):
+            cl_end = clef_timeline_pre.get(st_k) or []
+            if cl_end:
+                active_clef[st_k] = cl_end[-1][1]
+            tl_end = oct_timeline.get(st_k) or []
+            if tl_end:
+                tl_end_sorted = sorted(tl_end, key=lambda x: (x[0], x[1]))
+                active_oct_shift[st_k] = tl_end_sorted[-1][2]
 
         # Ensure every staff in a multi-staff measure has at least one note/rest
         if n_staves > 1:

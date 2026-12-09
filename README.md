@@ -9,7 +9,7 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.0.3](https://img.shields.io/badge/Release-v1.0.3_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.0.4](https://img.shields.io/badge/Release-v1.0.4_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#internationalization)
 
@@ -108,7 +108,8 @@ The 8 scores below match our showcase video, all transcribed with NoteLens conne
   - Solo, chamber, vocal, and organ scores: **~7–11 minutes / page** (2-page complete run ~14–23 minutes).
   - Dense 22-part orchestral full scores (*The Rite of Spring*, 67 slice units): **~14 minutes / page** (3-page complete run ~43 minutes).
 - **Multi-Agent parallel speedup**: For full multi-page scores (such as 64-page symphonies or 13-page solo works), launch multiple Agents concurrently on different pages based on your quota to accelerate total turnaround by several times.
-- **Model selection advice**: Reading accuracy on dense multi-voice scores varies considerably across vision models. Choose models with strong multimodal visual precision for best results.
+- **Model selection advice**: Reading accuracy on dense multi-voice scores varies considerably across vision models. Choose models with strong multimodal visual precision (such as Gemini / Claude / GPT) for best results.
+- **Weak-model mode status (Beta / WIP)**: The weak-model / lightweight desktop Agent profile (`--profile workbuddy`, e.g., DeepSeek / Qwen / Hunyuan) is still under active adaptation and not yet finalized; expect occasional edge cases on very dense scores until adaptation completes.
 
 ---
 
@@ -127,7 +128,7 @@ Please install and launch the open-source desktop app NoteLens (https://github.c
 
 ### Windows Portable Build (Recommended — Ready to Run)
 
-Download **`NoteLens-v1.0.3-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
+Download **`NoteLens-v1.0.4-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
 
 The Windows portable build includes an embedded Python 3.12 runtime, `Copista` local anchor weights, and the `MuseScore_General_HQ.sf3` offline SoundFont — no Python installation needed.
 

@@ -9,7 +9,7 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.0.3](https://img.shields.io/badge/Release-v1.0.3_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.0.4](https://img.shields.io/badge/Release-v1.0.4_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多言語対応)
 
@@ -60,7 +60,8 @@ NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線�
 - **検証使用モデル**：上記サンプルはすべて **Gemini 4 Neon** との連携で作成しています。
 - **ソフトウェア費用**：NoteLens 本体はオープンソース・無料（AGPL-3.0）です（自身の API / モデルクォータのみ消費）。
 - **単一ページ直列処理の目安**：独奏・室内楽・合唱は約 **7–11 分 / ページ**、22 パート大編成総譜（《春の祭典》）は約 **14 分 / ページ**。複数ページを扱う際はマルチエージェント並列実行により数倍高速化できます。
-- **モデル選定のヒント**：高密度譜面の読譜精度はモデル間で差が大きいため、マルチモーダル視覚性能の高いモデルの利用をおすすめします。
+- **モデル選定のヒント**：高密度譜面の読譜精度はモデル間で差が大きいため、マルチモーダル視覚性能の高いモデル（Gemini / Claude / GPT 等）の利用をおすすめします。
+- **軽量モデル対応状況（Beta・調整中）**：軽量モデル向け高精度モード（`--profile workbuddy`、DeepSeek / Qwen 等）は現在も継続調整中であり、まだ完全対応には至っていません。安定した結果が必要な場合は標準の強モデルモードをご利用ください。
 
 ---
 
@@ -68,7 +69,7 @@ NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線�
 
 ### Windows ポータブル版（おすすめ・Python 不要）
 
-[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) から **`NoteLens-v1.0.3-win64-portable.zip`** をダウンロードして解凍し、**`NoteLens.exe`** をダブルクリックするとデスクトップアプリがそのまま起動します（組み込み Python 3.12、`Copista` 学習済み重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）。
+[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) から **`NoteLens-v1.0.4-win64-portable.zip`** をダウンロードして解凍し、**`NoteLens.exe`** をダブルクリックするとデスクトップアプリがそのまま起動します（組み込み Python 3.12、`Copista` 学習済み重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）。
 
 ### macOS / Linux（ソース実行・Python 3.11+）
 

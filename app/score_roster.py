@@ -194,6 +194,17 @@ def classify_percussion_pitch_mode(
         return True, True
     is_non_5line = st_low in ("1-line", "2-line", "3-line", "4-line")
 
+    # Pitched orchestral string/wind/brass/keyboard names on 5-line non-perc staves are NEVER unpitched
+    if not is_non_5line and clef_u != "PERC":
+        if any(
+            _match_token_or_phrase(txt, sk)
+            for sk in (
+                "violin", "viola", "cello", "violoncello", "contrabass", "double bass",
+                "contrebasse", "kontrabass", "c.b.", "c.-b.",
+            )
+        ):
+            return False, False
+
     # 1. Explicit unpitched compound phrases take priority over 'chimes' / 'bells' / 'drum'
     if any(_match_token_or_phrase(txt, k) for k in UNPITCHED_PRIORITY_PHRASES):
         return True, True
@@ -236,7 +247,7 @@ STRING_GROUP_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("Violins I", ("violins i", "violin i", "violin 1", "violins 1", "1st violin", "1ers violons", "1rs vons", "violons 1", "第一小提琴", "vln 1", "vln i", "violin", "violins", "violon", "violons", "小提琴", "vln")),
     ("Violas", ("viola", "violas", "中提琴", "vla")),
     ("Cellos", ("cello", "cellos", "violoncello", "violoncelle", "violoncelles", "velles", "velle", "大提琴", "vc")),
-    ("Double Basses", ("double bass", "double basses", "contrabass", "contrabasses", "contrebasse", "contrebasses", "c.b.", "低音提琴")),
+    ("Double Basses", ("double bass", "double basses", "contrabass", "contrabasses", "contrebasse", "contrebasses", "kontrabass", "c.b.", "c.-b.", "低音提琴")),
 ]
 
 # Key-signature fifths offset (written_fifths - concert_fifths) by chromatic transposition (mod 12)

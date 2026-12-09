@@ -9,7 +9,7 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.0.3](https://img.shields.io/badge/Release-v1.0.3_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.0.4](https://img.shields.io/badge/Release-v1.0.4_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![界面语言: 10种](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多语言支持)
 
@@ -108,7 +108,8 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
   - 常规独奏、室内乐、合唱与管风琴谱：单页约 **7–11 分钟**（双页完整流程约 14–23 分钟）。
   - 大型 22 声部管弦乐总谱（《春之祭》，共 67 个独立切片单元）：单页约 **14 分钟**（三页完整流程约 43 分钟）。
 - **多 Agent 并行加速**：实际跑多页长谱时，可同时拉起多个桌面 Agent 并发处理不同页面，按自有额度自由分配，总耗时可缩短数倍。
-- **模型选择建议**：不同模型对高密度复杂乐谱的识别精度差距明显，建议优先选择多模态视觉能力强的模型。
+- **模型选择建议**：不同模型对高密度复杂乐谱的识别精度差距明显，建议优先选择多模态视觉能力强的模型（如 Gemini / Claude / GPT）。
+- **弱模型适配进度说明（Beta / 适配中）**：面向国产/轻量桌面 Agent 的「弱模型高精度」模式（`--profile workbuddy`，如 DeepSeek / 千问 / 混元等）目前仍在持续适配调优中，尚未全部完成，处理高密复杂谱面时仍可能出现个别误差或不稳定情况，正式稳定请先使用强模型模式。
 
 ---
 
@@ -127,7 +128,7 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 
 ### Windows 免安装便携版（推荐，下载即用）
 
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.3-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.0.4-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
 
 便携包已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
 

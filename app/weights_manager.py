@@ -217,7 +217,9 @@ def _download_worker(keys: list[str], hf_endpoint: str) -> None:
                     part_path.unlink(missing_ok=True)
                     raise RuntimeError(f"下载文件体积异常偏小（{file_done} bytes）：{spec.remote_path}")
 
-                part_path.replace(spec.local_path)
+                from app.step4_omr.schema import safe_replace
+
+                safe_replace(part_path, spec.local_path)
                 overall_done += file_done
 
         with _LOCK:

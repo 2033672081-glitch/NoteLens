@@ -134,8 +134,10 @@ def _resolve_export_stem(step2: dict[str, Any], rd: Path) -> str:
             raw = pdfs[0].stem
     if not raw:
         raw = re.sub(r"_\d{8}_\d{6}_[0-9a-fA-F]{6,}$", "", rd.name)
+    from app.paths import safe_stem_cap
+
     cleaned = re.sub(r'[\\/:*?"<>|]+', "_", raw).strip(" ._")
-    return cleaned or "score"
+    return safe_stem_cap(cleaned or "score", max_len=40)
 
 
 # ---------------------------------------------------------------------------
@@ -944,19 +946,43 @@ def run_step5_synthesis(
     # Determine which tracks to include (skip completely absent tracks unless include_silent_tracks=True)
     active_tids = [tid for tid in ordered_tids if include_silent_tracks or tid in track_items_raw]
 
-    # Identify top part & first string part for score-wide tempo/rehearsal placement
-    top_part_tid = active_tids[0] if active_tids else None
-    top_string_tid = None
+    # Expand non-grand 1-staff orchestral multi-staff tracks sharing the same track_id on the same system
+    # (e.g. Horn 1&2 + Horn 3&4, Violins I divisi a2/a3, or single-page paired staves) into separate 1-staff
+    # parts (P05_1, P05_2, ...) matching Step 4 pipeline.py so Step 5 NEVER overwrites or drops staves!
+    expanded_tracks: list[tuple[str, str, dict[str, Any], list[tuple[Step4UnitJob, dict[str, Any]]]]] = []
     for tid in active_tids:
         t_info = tracks_by_id.get(tid) or {}
-        if str(t_info.get("family") or "").lower() == "strings" or _instrument_family(str(t_info.get("name") or "")) == "strings":
-            top_string_tid = tid
+        base_name = str(t_info.get("name") or tid)
+        raw_items = list(track_items_raw.get(tid) or [])
+        if not raw_items:
+            expanded_tracks.append((tid, base_name, t_info, []))
+            continue
+        raw_items.sort(key=lambda pair: (pair[0].page_no, pair[0].system_idx, pair[0].unit_idx))
+        has_grand_t = any(j.is_grand or j.n_staves > 1 for j, _ in raw_items)
+        by_sys_t: dict[tuple[int, int], list[tuple[Step4UnitJob, dict[str, Any]]]] = {}
+        for pair in raw_items:
+            by_sys_t.setdefault((pair[0].page_no, pair[0].system_idx), []).append(pair)
+        max_per_sys_t = max((len(v) for v in by_sys_t.values()), default=1)
+        if max_per_sys_t > 1 and not has_grand_t:
+            slots_t: dict[int, list[tuple[Step4UnitJob, dict[str, Any]]]] = {}
+            for sk in sorted(by_sys_t.keys()):
+                grp = sorted(by_sys_t[sk], key=lambda p: min((st.y0 for st in p[0].staves), default=0.0))
+                for s_idx, pair in enumerate(grp):
+                    slots_t.setdefault(s_idx, []).append(pair)
+            for s_idx in sorted(slots_t.keys()):
+                expanded_tracks.append((f"{tid}_{s_idx + 1}", f"{base_name} ({s_idx + 1})", t_info, slots_t[s_idx]))
+        else:
+            expanded_tracks.append((tid, base_name, t_info, raw_items))
+
+    # Identify top part & first string part for score-wide tempo/rehearsal placement
+    top_part_tid = expanded_tracks[0][0] if expanded_tracks else None
+    top_string_tid = None
+    for eff_tid, eff_name, eff_info, _ in expanded_tracks:
+        if str(eff_info.get("family") or "").lower() == "strings" or _instrument_family(eff_name) == "strings":
+            top_string_tid = eff_tid
             break
 
-    for tid in active_tids:
-        t_info = tracks_by_id.get(tid) or {}
-        part_name = str(t_info.get("name") or tid)
-        items = list(track_items_raw.get(tid) or [])
+    for tid, part_name, t_info, items in expanded_tracks:
 
         if not items:
             # Entirely silent track (only when include_silent_tracks=True)
@@ -1123,7 +1149,7 @@ def run_step5_synthesis(
             "staff_lines": staff_lines,
             "staves": init_staves,
             "transpose": init_tr,
-            "disable_2x_bar_split": len(active_tids) > 1,
+            "disable_2x_bar_split": len(expanded_tracks) > 1,
             "measures": aligned_ms,
         }
         part_specs_all.append(spec)
@@ -1160,6 +1186,8 @@ def run_step5_synthesis(
     step3_layout_doc = load_json_if_exists(rd / "step3_page_layout.json")
     full_layout_plan = build_source_layout_plan(step3_layout_doc, part_specs_all)
 
+    from app.paths import fs_path
+
     full_xml_path = step5_dir / f"{export_stem}_{score_kind_tag}_{status_tag}.musicxml"
     if len(part_specs_all) == 1:
         full_xml, full_report = build_musicxml(
@@ -1174,7 +1202,7 @@ def run_step5_synthesis(
             normalize_playback_terms=normalize_playback_terms,
             layout_plan=full_layout_plan,
         )
-    full_xml_path.write_text(full_xml, encoding="utf-8")
+    fs_path(full_xml_path).write_text(full_xml, encoding="utf-8")
 
     concert_xml_path: Path | None = None
     concert_report: dict[str, Any] | None = None
@@ -1197,14 +1225,14 @@ def run_step5_synthesis(
             )
         concert_tag = sanitize_filename_part(_ftags["concert_score"])
         concert_xml_path = step5_dir / f"{export_stem}_{concert_tag}_{status_tag}.musicxml"
-        concert_xml_path.write_text(c_xml, encoding="utf-8")
+        fs_path(concert_xml_path).write_text(c_xml, encoding="utf-8")
 
     # Individual parts + ZIP bundle
     part_files: list[dict[str, Any]] = []
     parts_zip_path: Path | None = None
     # Clear old parts dir
-    for old_f in parts_dir.glob("*.musicxml"):
-        old_f.unlink(missing_ok=True)
+    for old_f in fs_path(parts_dir).glob("*.musicxml"):
+        fs_path(old_f).unlink(missing_ok=True)
     for sp in part_specs_all:
         sp_part = sp
         if sp["part_id"] not in (top_part_tid, top_string_tid) and skeleton["global_dirs_by_gm"]:
@@ -1222,12 +1250,12 @@ def run_step5_synthesis(
         p_xml, p_rep = build_musicxml(sp_part, normalize_playback_terms=normalize_playback_terms)
         fname = f"{export_stem}_{sp['part_id']}_{_safe_filename(sp['part_name'])}.musicxml"
         fp = parts_dir / fname
-        fp.write_text(p_xml, encoding="utf-8")
+        fs_path(fp).write_text(p_xml, encoding="utf-8")
         part_files.append({
             "part_id": sp["part_id"],
             "part_name": sp["part_name"],
             "file": fname,
-            "size_kb": round(fp.stat().st_size / 1024.0, 1),
+            "size_kb": round(fs_path(fp).stat().st_size / 1024.0, 1),
             "measures_total": p_rep["measures_total"],
             "measures_beat_exact": p_rep["measures_beat_exact"],
             "dtd_order_violations": p_rep["dtd_order_violations"],
@@ -1236,9 +1264,9 @@ def run_step5_synthesis(
     if emit_parts_zip and len(part_files) > 1:
         parts_tag = sanitize_filename_part(_ftags["all_parts"])
         parts_zip_path = step5_dir / f"{export_stem}_{parts_tag}_{status_tag}.zip"
-        with zipfile.ZipFile(parts_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        with zipfile.ZipFile(fs_path(parts_zip_path), "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for pf in part_files:
-                zf.write(parts_dir / pf["file"], arcname=pf["file"])
+                zf.write(fs_path(parts_dir / pf["file"]), arcname=pf["file"])
 
     elapsed = round(time.perf_counter() - t0, 2)
     report = {

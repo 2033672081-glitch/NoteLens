@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -501,20 +504,120 @@ def classify_unit_trust(unit_obj: dict[str, Any]) -> str:
     return "normal"
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_TMP_SEQ = itertools.count(1)
+
+
+def _get_path_lock(path: Path) -> threading.RLock:
+    """Process-wide per-path reentrant lock so same-process readers (e.g. status poller)
+    and background writers never collide on Windows during os.replace."""
+    try:
+        key = os.path.normcase(os.path.abspath(str(path)))
+    except Exception:
+        key = str(path)
+    with _PATH_LOCKS_GUARD:
+        lk = _PATH_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _PATH_LOCKS[key] = lk
+        return lk
+
+
+def unique_tmp_path(path: Path) -> Path:
+    """Return a thread/process-unique sibling .tmp path so concurrent writers never stomp each other."""
+    seq = next(_TMP_SEQ)
+    return path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{seq}.tmp")
+
+
+def safe_replace(
+    src: Path,
+    dst: Path,
+    *,
+    max_attempts: int = 16,
+    base_delay: float = 0.04,
+) -> None:
+    """Windows-safe atomic os.replace with per-path lock, WinError 5/32/33 backoff retry,
+    and clean fallback + temp cleanup if an external handle briefly locks dst."""
+    src_p = Path(src)
+    dst_p = Path(dst)
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    lk = _get_path_lock(dst_p)
+    last_err: OSError | None = None
+    with lk:
+        for attempt in range(max(1, int(max_attempts))):
+            try:
+                os.replace(src_p, dst_p)
+                return
+            except PermissionError as exc:
+                last_err = exc
+            except OSError as exc:
+                winerr = getattr(exc, "winerror", None)
+                if winerr in (5, 32, 33):
+                    last_err = exc
+                else:
+                    raise
+            delay = min(0.35, base_delay * (1.35 ** attempt))
+            time.sleep(delay)
+
+        # Last-resort Windows fallback: if an external reader holds FILE_SHARE_READ|WRITE without
+        # FILE_SHARE_DELETE, os.replace fails with WinError 5/32 even though overwriting bytes succeeds.
+        try:
+            raw_bytes = src_p.read_bytes()
+            with open(dst_p, "wb") as f_dst:
+                f_dst.write(raw_bytes)
+                f_dst.flush()
+            try:
+                src_p.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        except OSError:
+            try:
+                src_p.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if last_err is not None:
+                raise last_err
+            raise
+
+
+def atomic_write_json(path: Path, data: Any, *, compact: bool = False) -> None:
+    path_p = Path(path)
+    path_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = unique_tmp_path(path_p)
+    try:
+        if compact:
+            payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        else:
+            payload = json.dumps(data, ensure_ascii=False, indent=2)
+        tmp.write_text(payload, encoding="utf-8")
+        safe_replace(tmp, path_p)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def load_json_if_exists(path: Path) -> Any | None:
-    if not path.exists():
+    path_p = Path(path)
+    if not path_p.exists():
         return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    lk = _get_path_lock(path_p)
+    for attempt in range(4):
+        try:
+            with lk:
+                return json.loads(path_p.read_text(encoding="utf-8"))
+        except (PermissionError, OSError) as exc:
+            if getattr(exc, "winerror", None) in (5, 32, 33) and attempt < 3:
+                time.sleep(0.03 * (attempt + 1))
+                continue
+            return None
+        except Exception:
+            return None
+    return None
 
 
 @dataclass

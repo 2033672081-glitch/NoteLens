@@ -312,19 +312,31 @@ def _initial_entry_state(
             break
 
     det_clef_by_staff: dict[int, str] = {}
+    eff_fifths_by_staff: dict[int, int] = {}
     tab_staves = {st.staff_local_idx for st in job.staves if str(st.clef or "").strip().upper() == "TAB"}
     for sm in staves_matched or []:
         sk_m = int(sm.get("staff_local_idx") or 1)
-        if sm.get("detected_clef") and sk_m not in tab_staves:
-            det_clef_by_staff[sk_m] = str(sm["detected_clef"])
+        _eff_cl = sm.get("effective_clef") or sm.get("detected_clef")
+        if _eff_cl and sk_m not in tab_staves:
+            det_clef_by_staff[sk_m] = str(_eff_cl)
+        if sm.get("effective_key_fifths") is not None and sk_m not in tab_staves:
+            try:
+                eff_fifths_by_staff[sk_m] = int(sm["effective_key_fifths"])
+            except (TypeError, ValueError):
+                pass
+
+    from app.step4_omr.copista_draft import resolve_c_clef_conflict
 
     if not is_new_page and prev_state and isinstance(prev_state, dict) and prev_state.get("staves"):
         st_list = [dict(x) for x in prev_state["staves"]]
         if len(st_list) == job.n_staves:
+            prior_by_sk = {st.staff_local_idx: st.clef for st in job.staves}
             for item in st_list:
                 sk = int(item.get("staff") or 1)
                 if sk in det_clef_by_staff:
-                    item["clef"] = det_clef_by_staff[sk]
+                    item["clef"] = resolve_c_clef_conflict(prior_by_sk.get(sk), det_clef_by_staff[sk]) or det_clef_by_staff[sk]
+                if sk in eff_fifths_by_staff and item.get("fifths") is None:
+                    item["fifths"] = eff_fifths_by_staff[sk]
             return {
                 "time_sig": ts_init or prev_state.get("time_sig"),
                 "staves": st_list,
@@ -342,8 +354,8 @@ def _initial_entry_state(
         "staves": [
             {
                 "staff": st.staff_local_idx,
-                "clef": det_clef_by_staff.get(st.staff_local_idx) or st.clef,
-                "fifths": st.key_fifths,
+                "clef": resolve_c_clef_conflict(st.clef, det_clef_by_staff.get(st.staff_local_idx)) or st.clef,
+                "fifths": eff_fifths_by_staff.get(st.staff_local_idx, st.key_fifths),
             }
             for st in job.staves
         ],
@@ -646,11 +658,13 @@ def stitch_unit_measures(
     job: Step4UnitJob,
     win_calls: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Merge overlapping window reads into one ordered measure list for a unit."""
-    candidates_by_m: dict[int, list[tuple[bool, float, dict[str, Any]]]] = {}
+    """Merge overlapping window reads (and per-staff fine-grained focus sub-windows) into one ordered measure list."""
+    candidates_by_m: dict[int, list[tuple[bool, float, dict[str, Any], int | None]]] = {}
     for wc in win_calls:
         entry_ts = (wc.get("entry_state") or {}).get("time_sig")
         active_ts = entry_ts
+        f_staff = wc.get("focus_staff")
+        f_staff_int = int(f_staff) if f_staff is not None else None
         for m in wc.get("measures") or []:
             gm = int(m.get("global_m") or 0)
             if gm <= 0:
@@ -663,7 +677,7 @@ def stitch_unit_measures(
             mc.pop("_is_overlap", None)
             if not mc.get("time_sig") and active_ts:
                 mc["time_sig"] = active_ts
-            candidates_by_m.setdefault(gm, []).append((is_ov, berr, mc))
+            candidates_by_m.setdefault(gm, []).append((is_ov, berr, mc, f_staff_int))
 
     stitched: list[dict[str, Any]] = []
     for mi in range(len(job.measure_boxes)):
@@ -683,13 +697,58 @@ def stitch_unit_measures(
             })
             continue
         # Prefer exact beats first, then non-overlap window, then richer event count
-        def _rank(item: tuple[bool, float, dict[str, Any]]) -> tuple[int, float, int, int]:
-            is_ov, berr, mobj = item
+        def _rank(item: tuple[bool, float, dict[str, Any], int | None]) -> tuple[int, float, int, int]:
+            is_ov, berr, mobj, _ = item
             exact_flag = 0 if berr < 1e-6 else 1
             n_evs = sum(len(v.get("events") or []) for v in (mobj.get("voices") or []))
             return (exact_flag, round(berr, 4), 1 if is_ov else 0, -n_evs)
 
-        best_m = min(cands, key=_rank)[2]
+        # If fine-grained per-staff focus sub-windows exist (e.g. S1 + S2 [+ S3]), merge them cleanly!
+        focus_by_st: dict[int, list[tuple[bool, float, dict[str, Any], int | None]]] = {}
+        for it in cands:
+            if it[3] is not None:
+                focus_by_st.setdefault(it[3], []).append(it)
+        if len(focus_by_st) >= 2:
+            parts_m = [min(st_cands, key=_rank)[2] for _, st_cands in sorted(focus_by_st.items())]
+            merged = dict(parts_m[0])
+            merged["voices"] = []
+            merged["attributes_changes"] = []
+            merged["header_directions"] = []
+            merged["directions"] = []
+            used_vids: set[int] = set()
+            for st_idx_m, pm in zip(sorted(focus_by_st.keys()), parts_m):
+                if not merged.get("time_sig") and pm.get("time_sig"):
+                    merged["time_sig"] = pm["time_sig"]
+                if pm.get("unmeasured"):
+                    merged["unmeasured"] = True
+                for ac in (pm.get("attributes_changes") or []):
+                    if isinstance(ac, dict):
+                        ac_c = dict(ac)
+                        ac_c.setdefault("staff", st_idx_m)
+                        merged["attributes_changes"].append(ac_c)
+                for dk in ("header_directions", "directions"):
+                    for dd in (pm.get(dk) or []):
+                        if isinstance(dd, dict):
+                            dd_c = dict(dd)
+                            dd_c.setdefault("staff", st_idx_m)
+                            merged[dk].append(dd_c)
+                for v in (pm.get("voices") or []):
+                    if not isinstance(v, dict):
+                        continue
+                    vc_copy = dict(v)
+                    vc_copy["default_staff"] = int(vc_copy.get("default_staff") or st_idx_m)
+                    vid = int(vc_copy.get("voice") or (1 if st_idx_m == 1 else 4 * (st_idx_m - 1) + 1))
+                    while vid in used_vids:
+                        vid += 1
+                    used_vids.add(vid)
+                    vc_copy["voice"] = vid
+                    merged["voices"].append(vc_copy)
+            merged["voices"].sort(key=lambda x: (int(x.get("default_staff") or 1), int(x.get("voice") or 1)))
+            if not merged["directions"]:
+                merged.pop("directions", None)
+            best_m = merged
+        else:
+            best_m = min(cands, key=_rank)[2]
         best_m["global_m"] = gm
         best_m["bar_in_system"] = mi + 1
         stitched.append(best_m)

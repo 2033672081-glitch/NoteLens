@@ -73,3 +73,30 @@ def get_hd_export_dir() -> Path:
     fallback = get_outputs_root() / "camscanner_hd"
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback
+
+
+def fs_path(p: Path | str) -> Path:
+    """Return a Windows extended-length (\\\\?\\) Path when path length >= 240 chars on Windows,
+    preventing Win32 MAX_PATH (260) Errno 2 failures on deeply nested user folders."""
+    path_obj = Path(p)
+    if os.name != "nt":
+        return path_obj
+    raw = str(path_obj)
+    if raw.startswith("\\\\?\\"):
+        return path_obj
+    abs_s = os.path.abspath(raw)
+    if len(abs_s) < 240:
+        return path_obj
+    if abs_s.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + abs_s[2:])
+    return Path("\\\\?\\" + abs_s)
+
+
+def safe_stem_cap(raw_stem: str, *, max_len: int = 40) -> str:
+    """Cap run_dir / exported filename stems so full Windows paths stay comfortably below 260 chars."""
+    cleaned = str(raw_stem or "").strip(" ._")
+    if not cleaned:
+        return "score"
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[:max_len].rstrip(" ._-") or "score"

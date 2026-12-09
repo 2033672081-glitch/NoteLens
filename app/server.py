@@ -2743,7 +2743,12 @@ async def start_roster_test(
         orig_name = file.filename or "score.pdf"
     if not raw_bytes:
         return JSONResponse({"ok": False, "error": "请先上传乐谱或完成智能高清处理"}, status_code=400)
-    stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "_", Path(orig_name).stem).strip("_") or "score"
+    from app.paths import safe_stem_cap
+
+    stem = safe_stem_cap(
+        re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "_", Path(orig_name).stem).strip("_") or "score",
+        max_len=36,
+    )
     run_id = uuid.uuid4().hex[:10]
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = _roster_out_root() / f"{stem}_{stamp}_{run_id}"
@@ -4224,9 +4229,11 @@ def _register_step4_preview_job(run_id: str, out_dir: Path, xml_file: str | None
     """Register/refresh a Step 4 MusicXML file as a standard Tab-4 preview & playback job in _JOBS."""
     import hashlib
 
+    from app.paths import fs_path
+
     step4_dir = out_dir / "step4_omr"
     step5_dir = out_dir / "step5_omr"
-    if not step4_dir.is_dir() and not step5_dir.is_dir():
+    if not fs_path(step4_dir).is_dir() and not fs_path(step5_dir).is_dir():
         return None
     target: Path | None = None
     if xml_file:
@@ -4238,17 +4245,17 @@ def _register_step4_preview_job(run_id: str, out_dir: Path, xml_file: str | None
         else:
             cand_s5 = step5_dir / Path(rel_clean).name
             cand_s4 = step4_dir / Path(rel_clean).name
-            cand = cand_s5 if cand_s5.is_file() else cand_s4
-        if cand.is_file() and cand.name.endswith((".musicxml", ".xml")):
+            cand = cand_s5 if fs_path(cand_s5).is_file() else cand_s4
+        if fs_path(cand).is_file() and cand.name.endswith((".musicxml", ".xml")):
             target = cand
     if target is None:
         # Prefer Step 5 full score recorded in step5_report.json (handles custom '<stem>_<status>.musicxml' names)
         s5_rep_p = step5_dir / "step5_report.json"
-        if s5_rep_p.is_file():
+        if fs_path(s5_rep_p).is_file():
             try:
-                s5_rep = json.loads(s5_rep_p.read_text(encoding="utf-8"))
+                s5_rep = json.loads(fs_path(s5_rep_p).read_text(encoding="utf-8"))
                 fs_file = str((s5_rep.get("full_score") or {}).get("file") or "").strip()
-                if fs_file and (step5_dir / fs_file).is_file():
+                if fs_file and fs_path(step5_dir / fs_file).is_file():
                     target = step5_dir / fs_file
             except Exception:
                 pass
@@ -4258,15 +4265,15 @@ def _register_step4_preview_job(run_id: str, out_dir: Path, xml_file: str | None
             step4_dir / "step4_full_score.musicxml",
             step4_dir / "step4_preview.musicxml",
         ):
-            if cand.is_file():
+            if fs_path(cand).is_file():
                 target = cand
                 break
-    if target is None and step5_dir.is_dir():
-        s5_xmls = sorted(step5_dir.glob("*.musicxml"))
+    if target is None and fs_path(step5_dir).is_dir():
+        s5_xmls = sorted(fs_path(step5_dir).glob("*.musicxml"))
         if s5_xmls:
             target = s5_xmls[0]
-    if target is None and step4_dir.is_dir():
-        xmls = sorted(step4_dir.glob("*.musicxml"))
+    if target is None and fs_path(step4_dir).is_dir():
+        xmls = sorted(fs_path(step4_dir).glob("*.musicxml"))
         if xmls:
             target = xmls[0]
     if target is None:
@@ -4278,7 +4285,7 @@ def _register_step4_preview_job(run_id: str, out_dir: Path, xml_file: str | None
     job_out.mkdir(parents=True, exist_ok=True)
     raw_xml = job_out / "merged.raw.musicxml"
     merged_xml = job_out / "merged.musicxml"
-    content = target.read_bytes()
+    content = fs_path(target).read_bytes()
     raw_xml.write_bytes(content)
     merged_xml.write_bytes(content)
 
@@ -4331,13 +4338,10 @@ def _build_step4_disk_summary(out_dir: Path, pages: str | None = None) -> dict[s
             pass
 
     def _safe_json(p: Path) -> dict[str, Any] | None:
-        if not p.is_file():
-            return None
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            return d if isinstance(d, dict) else None
-        except Exception:
-            return None
+        from app.step4_omr.schema import load_json_if_exists
+
+        d = load_json_if_exists(p)
+        return d if isinstance(d, dict) else None
 
     s4a = _safe_json(step4_dir / "step4a_copista.json")
     s4b = _safe_json(step4_dir / "step4b_vlm_raw.json")
@@ -4425,7 +4429,8 @@ async def get_step4_agent_prompt(
     """生成适用于任意桌面端 Agent（Antigravity / WorkBuddy / Claude Code / Codex / Cursor / OpenClaw 等）的一键接管口令。"""
     from app.agent_step4_cli import build_agent_handoff_prompt, resolve_run_dir
 
-    prof = "precision" if str(profile or "").strip().lower() == "precision" else "standard"
+    prof_low = str(profile or "").strip().lower()
+    prof = prof_low if prof_low in ("standard", "precision", "workbuddy") else "standard"
     eff_lang = _req_lang(request, lang or None)
     rd = None
     rid = str(run_id or "").strip()
@@ -4435,7 +4440,11 @@ async def get_step4_agent_prompt(
         except Exception:
             rd = None
     prompt_txt = build_agent_handoff_prompt(rd, pages=str(pages or "").strip(), profile=prof, lang=eff_lang)
-    skill_dir = "omr-step4-precision" if prof == "precision" else "omr-step4-high"
+    skill_dir = (
+        "notelens-workbuddy"
+        if prof == "workbuddy"
+        else ("omr-step4-precision" if prof == "precision" else "omr-step4-high")
+    )
     return JSONResponse({
         "ok": True,
         "profile": prof,
@@ -4617,7 +4626,8 @@ async def get_agent_full_pipeline_prompt(
     """生成无外部 API Key 时，供桌面端 AI Agent 一键驱动完整 1→5 步全流程的英文通用口令。"""
     from app.agent_step4_cli import build_agent_full_pipeline_prompt
 
-    prof = "precision" if str(profile or "").strip().lower() == "precision" else "standard"
+    prof_low = str(profile or "").strip().lower()
+    prof = prof_low if prof_low in ("standard", "precision", "workbuddy") else "standard"
     eff_lang = _req_lang(request, lang or None)
     prompt_txt = build_agent_full_pipeline_prompt(
         pdf_hint=str(filename or "").strip(),
@@ -4809,13 +4819,15 @@ def load_roster_step4_into_preview(run_id: str, payload: dict = Body(default={})
 
 @app.get("/api/llm/roster/{run_id}/step4/download")
 def download_roster_step4_file(run_id: str, file: str = "") -> FileResponse:
+    from app.paths import fs_path
+
     st = _resolve_roster_job(run_id)
     if not st:
         raise HTTPException(status_code=404, detail="测试任务不存在")
     safe_name = Path(str(file or "")).name
     if not safe_name or not safe_name.endswith((".musicxml", ".xml", ".json")):
         raise HTTPException(status_code=400, detail="不支持的文件名")
-    fp = Path(st["out_dir"]) / "step4_omr" / safe_name
+    fp = fs_path(Path(st["out_dir"]) / "step4_omr" / safe_name)
     if not fp.is_file():
         raise HTTPException(status_code=404, detail="第 4 步输出文件不存在")
     media = "application/vnd.recordare.musicxml+xml" if safe_name.endswith((".musicxml", ".xml")) else "application/json"
@@ -4861,6 +4873,8 @@ def run_roster_step5_synthesize(run_id: str, payload: dict = Body(default={})) -
 
 @app.get("/api/llm/roster/{run_id}/step5/download")
 def download_roster_step5_file(run_id: str, file: str = "") -> FileResponse:
+    from app.paths import fs_path
+
     st = _resolve_roster_job(run_id)
     if not st:
         raise HTTPException(status_code=404, detail="测试任务不存在")
@@ -4868,10 +4882,10 @@ def download_roster_step5_file(run_id: str, file: str = "") -> FileResponse:
     step5_dir = Path(st["out_dir"]) / "step5_omr"
     if rel.startswith("parts/"):
         safe_name = Path(rel).name
-        fp = step5_dir / "parts" / safe_name
+        fp = fs_path(step5_dir / "parts" / safe_name)
     else:
         safe_name = Path(rel).name
-        fp = step5_dir / safe_name
+        fp = fs_path(step5_dir / safe_name)
     if not safe_name or not safe_name.endswith((".musicxml", ".xml", ".zip", ".json")):
         raise HTTPException(status_code=400, detail="不支持的文件名")
     if not fp.is_file():

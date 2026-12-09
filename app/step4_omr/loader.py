@@ -154,6 +154,23 @@ def load_step4_jobs(
 
             primary_track = tracks_by_id.get(tids[0]) if tids else None
             trans_segs = list((primary_track or {}).get("transposition_segments") or [])
+            # Heal stale unpitched=True left over from Step 2 manual rename on 5-line pitched strings
+            _raw_unp = bool(u.get("is_unpitched", False))
+            _u_stype = str(u.get("staff_type") or "5-line").strip().lower()
+            _u_fam = str((primary_track or {}).get("family") or "").strip().lower()
+            _u_inst_l = str(u.get("canonical_instrument") or "").strip().lower()
+            _u_clefs = {str(st.clef or "").strip().upper() for st in staves}
+            if _raw_unp and _u_stype == "5-line" and "PERC" not in _u_clefs and (
+                _u_fam == "strings"
+                or any(k in _u_inst_l for k in ("violin", "viola", "cello", "contrabass", "double bass", "contrebasse"))
+            ):
+                _raw_unp = False
+                trans_segs = [
+                    {**s, "unpitched": False, "writes_key_sig": True, "key": ("C" if str(s.get("key") or "").lower() == "unpitched" else s.get("key", "C"))}
+                    if isinstance(s, dict) and s.get("unpitched")
+                    else s
+                    for s in trans_segs
+                ]
 
             clean_file = str(u.get("clean_file") or "")
             ghost_file = str(u.get("ghost_file") or "")
@@ -183,7 +200,7 @@ def load_step4_jobs(
                     unit_kind=str(u.get("unit_kind") or "single"),
                     staff_type=str(u.get("staff_type") or "5-line"),
                     is_grand=bool(u.get("is_grand", False)),
-                    is_unpitched=bool(u.get("is_unpitched", False)),
+                    is_unpitched=_raw_unp,
                     all_rest=bool(u.get("all_rest", False)),
                     label_zh=str(u.get("label_zh") or ""),
                     canonical_instrument=str(u.get("canonical_instrument") or ""),

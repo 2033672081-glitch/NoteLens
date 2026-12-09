@@ -1543,9 +1543,11 @@ def apply_tuplet_template(
     missed_hints = _detect_missed_one_hints(root, page_measure_range, actual_notes, updated_keys, part_names)
 
     # Atomic write
-    tmp_xml = merged_xml_path.with_suffix(".musicxml.tmp")
+    from app.step4_omr.schema import safe_replace, unique_tmp_path
+
+    tmp_xml = unique_tmp_path(merged_xml_path)
     tree.write(tmp_xml, encoding="utf-8", xml_declaration=True)
-    os.replace(tmp_xml, merged_xml_path)
+    safe_replace(tmp_xml, merged_xml_path)
 
     return {
         "updated": updated,
@@ -2627,9 +2629,11 @@ def batch_apply_tuplet_candidates(
                     if not has_div and orig_divs[nxt] != new_d:
                         _set_measure_divisions(nxt_el, orig_divs[nxt])
 
-    tmp_xml = merged_xml_path.with_suffix(".musicxml.tmp")
+    from app.step4_omr.schema import safe_replace, unique_tmp_path
+
+    tmp_xml = unique_tmp_path(merged_xml_path)
     tree.write(tmp_xml, encoding="utf-8", xml_declaration=True)
-    os.replace(tmp_xml, merged_xml_path)
+    safe_replace(tmp_xml, merged_xml_path)
 
     ratios_summary = " + ".join(
         f"{g['actual_notes']}(普通{g['note_type']})" if g["is_plain"] else f"{g['actual_notes']}:{g['normal_notes']}"
@@ -2830,9 +2834,11 @@ def apply_multi_tuplet_groups(
         if not has_div and orig_divs[nxt] != new_div:
             _set_measure_divisions(nxt_el, orig_divs[nxt])
 
-    tmp_xml = merged_xml_path.with_suffix(".musicxml.tmp")
+    from app.step4_omr.schema import safe_replace, unique_tmp_path
+
+    tmp_xml = unique_tmp_path(merged_xml_path)
     tree.write(tmp_xml, encoding="utf-8", xml_declaration=True)
-    os.replace(tmp_xml, merged_xml_path)
+    safe_replace(tmp_xml, merged_xml_path)
 
     ratios_str = " + ".join(f"{g['actual_notes']}:{g['normal_notes']}" for g in norm_groups)
     return {
