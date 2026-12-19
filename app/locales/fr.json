@@ -78,7 +78,8 @@
     "cat_instrumentation": "Nomenclature",
     "cat_blank": "Page blanche",
     "cat_text": "Page de texte",
-    "cat_other": "Page non musicale"
+    "cat_other": "Page non musicale",
+    "contemporary_ext_on": "Techniques contemporaines : ACTIVÉES"
   },
   "phrases": {
     "NoteLens 乐谱识别工作台": "NoteLens Atelier OMR de Partitions",
@@ -532,7 +533,9 @@
     "下载缺失权重": "Télécharger les poids manquants",
     "正在检查本地权重...": "Vérification des poids locaux...",
     "API Key（保存到本地 outputs，不进仓库）": "Clé API (enregistrée localement)",
-    "Base URL（选预设后自动填入，可手改）": "URL de base (modifiable)"
+    "Base URL（选预设后自动填入，可手改）": "URL de base (modifiable)",
+    "现代技法": "Techniques contemporaines",
+    "含微分音、羽毛符杠等当代记谱时开启": "Activer pour micro-intervalles, ligatures en éventail et notation contemporaine"
   },
   "patterns": [
     [

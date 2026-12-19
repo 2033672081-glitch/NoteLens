@@ -2678,6 +2678,11 @@ def _build_workbuddy_window_prompt(
             if int(t.get("bar_in_system") or 0) in {int(mw.get("bar_in_system") or 0) for mw in (wm.get("measures_in_window") or [])}
         ],
     }
+    if bool(getattr(job, "contemporary_extension", False)):
+        from app.step4_omr.vlm_reader import CONTEMPORARY_MUSICXML_PROMPT_ADDENDUM
+
+        ctx["contemporary_extension"] = True
+        lines.append(CONTEMPORARY_MUSICXML_PROMPT_ADDENDUM)
     lines.append("CONTEXT_JSON:\n" + json.dumps(ctx, ensure_ascii=False))
     return "\n".join(lines)
 
@@ -2785,6 +2790,11 @@ def _build_precision_window_prompt(
             }
             for gm in gms
         ]
+    if bool(getattr(job, "contemporary_extension", False)):
+        from app.step4_omr.vlm_reader import CONTEMPORARY_MUSICXML_PROMPT_ADDENDUM
+
+        ctx["contemporary_extension"] = True
+        lines.append(CONTEMPORARY_MUSICXML_PROMPT_ADDENDUM)
     lines.append("WINDOW_CONTEXT:")
     lines.append(json.dumps(ctx, ensure_ascii=False, separators=(",", ":")))
     return "\n".join(lines) + "\n"
@@ -4236,11 +4246,55 @@ def _inject_octave_shift_stop(
     next_m.setdefault("header_directions", []).insert(0, stop_dir)
 
 
+def _measure_first_octave_info(mc: dict[str, Any], staff_num: int) -> tuple[bool, str | None, int]:
+    """Return (has_pitched_notes_on_staff, first_action_on_staff, pitched_notes_before_first_action)."""
+    has_notes = False
+    first_act: str | None = None
+    notes_before_first = 0
+    for dk in ("header_directions", "directions"):
+        for d in (mc.get(dk) or []):
+            if isinstance(d, dict) and str(d.get("type") or "").lower() in ("octave_shift", "octave-shift"):
+                st = int(d.get("staff") or 1)
+                tp = str(d.get("shift_type") or "").strip().lower()
+                if st == staff_num and tp in ("down", "up", "stop") and first_act is None:
+                    first_act = tp
+    for v in (mc.get("voices") or []):
+        if not isinstance(v, dict):
+            continue
+        def_st = int(v.get("default_staff") or (2 if int(v.get("voice") or 1) >= 5 else 1))
+        for ev in (v.get("events") or []):
+            if not isinstance(ev, dict):
+                continue
+            ev_st = int(ev.get("staff") or def_st)
+            is_note_on_st = (str(ev.get("kind") or "note").lower() == "note" and ev_st == staff_num)
+            if first_act is None:
+                for dk in ("directions_before", "directions"):
+                    for d in (ev.get(dk) or []):
+                        if isinstance(d, dict) and str(d.get("type") or "").lower() in ("octave_shift", "octave-shift"):
+                            st = int(d.get("staff") or ev_st)
+                            tp = str(d.get("shift_type") or "").strip().lower()
+                            if st == staff_num and tp in ("down", "up", "stop") and first_act is None:
+                                first_act = tp
+            if is_note_on_st:
+                has_notes = True
+                if first_act is None:
+                    notes_before_first += 1
+            if first_act is None:
+                for d in (ev.get("directions_after") or []):
+                    if isinstance(d, dict) and str(d.get("type") or "").lower() in ("octave_shift", "octave-shift"):
+                        st = int(d.get("staff") or ev_st)
+                        tp = str(d.get("shift_type") or "").strip().lower()
+                        if st == staff_num and tp in ("down", "up", "stop") and first_act is None:
+                            first_act = tp
+    return has_notes, first_act, notes_before_first
+
+
 def _guard_cross_window_octave_shifts(
     stitched_units: list[dict[str, Any]],
     win_meta_by_unit_gm: dict[tuple[str, int], tuple[str, dict[str, Any], dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Auto-close unclosed 8va/8vb at window/system boundaries when the next independent window does not continue it."""
+    """Auto-close unclosed 8va/8vb across window/system boundaries, before full-rest measures,
+    or whenever a subsequent bar starts a mid-bar brand-new octave_shift after non-8va notes."""
     auto_closed: list[dict[str, Any]] = []
     by_part: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for u in stitched_units:
@@ -4262,14 +4316,28 @@ def _guard_cross_window_octave_shifts(
                 cur_win_sig = (uk, w_file)
                 m_octs = _iter_measure_octave_shifts(mc)
 
-                if prev_win_sig is not None and cur_win_sig != prev_win_sig and active_oct:
+                if active_oct:
                     for st_num, (open_gm, stype, sz) in list(active_oct.items()):
-                        next_handles = any(s == st_num and t in ("down", "up", "stop") for s, t, _ in m_octs)
-                        if (
-                            not next_handles
+                        has_notes, first_act, notes_before = _measure_first_octave_info(mc, st_num)
+                        close_reason = ""
+                        # Rule 1: An 8va/8vb bracket NEVER remains open into a whole-measure rest (0 pitched notes)
+                        if not has_notes and first_act != "stop":
+                            close_reason = "unclosed_octave_shift_before_rest_measure"
+                        # Rule 2: A brand-new down/up starting mid-bar (after >=1 non-8va notes) or switching direction
+                        # proves the earlier octave_shift already ended (bar-start courtesy restatement is preserved!)
+                        elif first_act in ("down", "up") and (notes_before >= 1 or first_act != stype):
+                            close_reason = "unclosed_octave_shift_before_new_octave_start"
+                        # Rule 3: Cross-window boundary without continuation in entry_state or prev_exit_state
+                        elif (
+                            prev_win_sig is not None
+                            and cur_win_sig != prev_win_sig
+                            and first_act is None
                             and not _state_mentions_octave_shift(entry_st, st_num)
                             and not _state_mentions_octave_shift(prev_exit_state, st_num)
                         ):
+                            close_reason = "unclosed_octave_shift_across_window_boundary"
+
+                        if close_reason:
                             _inject_octave_shift_stop(prev_m, mc, staff=st_num, size=sz)
                             del active_oct[st_num]
                             auto_closed.append({
@@ -4279,7 +4347,7 @@ def _guard_cross_window_octave_shifts(
                                 "staff": st_num,
                                 "shift_type": stype,
                                 "size": sz,
-                                "reason": "unclosed_octave_shift_across_window_boundary",
+                                "reason": close_reason,
                             })
 
                 for s, t, sz in m_octs:
@@ -7111,13 +7179,37 @@ def build_agent_handoff_prompt(
     pg_flag = f' --pages "{pages.strip()}"' if pages.strip() else ""
     target_desc = f"run directory `{run_dir}`" if run_dir is not None else "the latest local Step 3 completed score run"
 
+    contemp_on = False
+    if run_dir is not None:
+        for _cfg_name in ("step3_page_layout.json", "step2_roster.json"):
+            _cfg_p = Path(run_dir) / _cfg_name
+            if _cfg_p.is_file():
+                try:
+                    _cfg_d = json.loads(_cfg_p.read_text(encoding="utf-8"))
+                    if bool(_cfg_d.get("contemporary_extension")):
+                        contemp_on = True
+                        break
+                except Exception:
+                    pass
+    web_rule_en = (
+        "- **Contemporary Mode Web Lookup Limit**: NEVER search this piece's score/MIDI or guess notes from composer style; "
+        "you may run AT MOST 1 web lookup per unfamiliar contemporary symbol/technique solely to verify its standard MusicXML 4.0 / SMuFL definition (all notes must come 100% from the local engraved images)."
+        if contemp_on
+        else "- NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool to search scores or titles (100% of notes must come from the local engraved images)."
+    )
+    web_rule_zh = (
+        "禁止联网搜本曲原谱/MIDI或按作曲家风格猜音（现代技法模式已开启：遇到不认识的特殊现代记号/奏法允许每种最多联网查 1 次标准 MusicXML 4.0 / SMuFL 定义）"
+        if contemp_on
+        else "禁止联网搜谱"
+    )
+
     if prof == "workbuddy":
         skill_path = PROJECT_ROOT / "agent_skill" / "notelens-workbuddy" / "SKILL.md"
         read_skill_path = PROJECT_ROOT / "app" / "step4_omr" / "prompts" / "step4_read_skill_precision.md"
         rd_str = str(run_dir) if run_dir is not None else "<RUN_DIR>"
         return (
             f"请严格按 NoteLens 弱模型高精度微距协议（WorkBuddy / Qoder / 千问 / DeepSeek / 混元通用）完成 {target_desc} 的第 4 步识谱与第 5 步总谱编译。\n"
-            f"**只机械执行下方 5 步，禁止任何自由发挥、禁止写自定义脚本、禁止联网搜谱、禁止读项目 `.py` 源码：**\n\n"
+            f"**只机械执行下方 5 步，禁止任何自由发挥、禁止写自定义脚本、{web_rule_zh}、禁止读项目 `.py` 源码：**\n\n"
             f"【运行环境】\n"
             f"- 项目根目录：`{PROJECT_ROOT}`\n"
             f"- 便携 Python：`\"{py_cmd}\"`（环境变量 `PYTHONUTF8=1`、`PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`）\n"
@@ -7154,7 +7246,7 @@ def build_agent_handoff_prompt(
             f"**Follow ONLY the exact 4 steps below mechanically — ZERO improvisation or extra actions:**\n\n"
             f"[STRICTLY FORBIDDEN — DO NONE OF THESE]\n"
             f"- **BLIND-CLIENT / NO-VISION EARLY STOP**: On the very first image you open, check whether your image viewer tool actually exposes visual image pixels. If the tool returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image content — or your active model lacks native image vision — **STOP IMMEDIATELY**; do NOT guess notes from filenames or musical memory, and tell the user this desktop client cannot view score images.\n"
-            f"- NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool to search scores or titles (100% of notes must come from the local engraved images).\n"
+            f"{web_rule_en}\n"
             f"- NEVER write Python/PIL image-cropping scripts, custom validators, or benchmark scripts (this profile already slices dense bars into crisp 1-2 bar zoomed images, and `save`/`compile` run all checks).\n"
             f"- NEVER edit or read any `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories (every exact file path is inside `manifest.json`; leftover files in `agent_windows/` from other profiles are ignored automatically by `compile`).\n"
             f"- Parallel subagent rule: if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each) if supported (otherwise run sequentially); if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**\n\n"
@@ -7181,10 +7273,10 @@ def build_agent_handoff_prompt(
         f"**Follow ONLY the exact 4 steps below — ZERO improvisation or extra actions:**\n\n"
         f"[STRICTLY FORBIDDEN — DO NONE OF THESE]\n"
         f"- **BLIND-CLIENT / NO-VISION EARLY STOP**: On the very first image you open, check whether your image viewer tool actually exposes visual image pixels. If the tool returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image content — or your active model lacks native image vision — **STOP IMMEDIATELY**; do NOT guess notes from filenames or musical memory, and tell the user this desktop client cannot view score images.\n"
-        f"- NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool to search scores or titles (100% of notes must come from the local engraved images).\n"
+        f"{web_rule_en}\n"
         f"- NEVER write Python/PIL image-cropping scripts, custom validators, or benchmark scripts (`zoom_clean_path` is already zoomed, and `save`/`compile` run complete verification).\n"
         f"- NEVER edit or read any `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories (every exact file path is inside `manifest.json`).\n"
-        f"- Parallel subagent rule (Strong Model): if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); if `9-20`, spawn **3-5 parallel subagents**; if `> 20`, spawn **4-6 parallel subagents**. **NEVER spawn a review-only subagent.**\n\n"
+        f"- Parallel subagent rule (Strong Model, Short-Batch Relay): if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); if `9-20`, spawn **3-5 parallel subagents** (`<= 6` windows each); if `> 20`, keep **4-6 concurrent parallel subagents** running in **short relay batches of 8-10 windows per subagent** (NEVER assign `> 12` windows to one subagent — accumulating 40-100+ high-res images in a single subagent context slows later turns 4-5x; when a wave finishes, immediately launch the next disjoint 8-10 window wave until `pending_windows == 0`). **NEVER spawn a review-only subagent.**\n\n"
         f"[ONLY ALLOWED 4 STEPS]\n"
         f"1. **Read the spec**: Read `{skill_path}` and `{read_skill_path}` in full.\n"
         f"2. **Prepare window manifest**: From `{PROJECT_ROOT}`, set `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`, and run:\n"
@@ -7207,6 +7299,7 @@ def cmd_init(
     *,
     pages: str = "",
     enable_band: bool = False,
+    enable_contemporary: bool = False,
     profile: str = "standard",
 ) -> dict[str, Any]:
     """Zero-API full bootstrap for desktop Agents: Step 2 local roster -> Step 3 slicing -> Step 4a prepare."""
@@ -7244,6 +7337,7 @@ def cmd_init(
         pages_spec=str(pages or "").strip(),
         local_only=True,
         enable_band_extension=bool(enable_band),
+        enable_contemporary_extension=bool(enable_contemporary),
         mode="sequential",
         include_left_strip=True,
         dpi=200,
@@ -7385,6 +7479,7 @@ def cmd_step2_prepare(
     *,
     pages: str = "",
     enable_band: bool = False,
+    enable_contemporary: bool = False,
 ) -> dict[str, Any]:
     """Step 2a ($0): Render numbered page images, left strips, and OpenCV staff anchors for Agent AI vision."""
     import datetime
@@ -7420,6 +7515,7 @@ def cmd_step2_prepare(
         pages_spec=str(pages or "").strip(),
         local_only=True,
         enable_band_extension=bool(enable_band),
+        enable_contemporary_extension=bool(enable_contemporary),
         mode="sequential",
         include_left_strip=True,
         dpi=200,
@@ -7576,6 +7672,7 @@ def cmd_step2_apply(run_dir: Path, patch_input: str) -> dict[str, Any]:
             p_rec["exclude_reason"] = ""
 
         if isinstance(pp.get("staves"), list):
+            prior_apply_count = int((roster.get("metrics") or {}).get("agent_step2_apply_count") or 0)
             anc_by_id: dict[int, dict[str, Any]] = {}
             for a in (p_rec.get("local_anchors") or []):
                 if isinstance(a, dict) and a.get("staff_id") is not None:
@@ -7584,6 +7681,11 @@ def cmd_step2_apply(run_dir: Path, patch_input: str) -> dict[str, Any]:
             for s in (p_rec.get("resolved_staves") or []):
                 if isinstance(s, dict) and s.get("staff_id") is not None:
                     prev_by_id[int(s["staff_id"])] = s
+            # On Round 2+ (after Round 1 dropped false_positive staves and renumbered resolved_staves 1..N),
+            # staff_ids in staves_brief & numbered images refer to `prev_by_id`, NOT pre-deletion `anc_by_id`!
+            use_prev_id_space = bool(prev_by_id) and (
+                prior_apply_count >= 1 or len(prev_by_id) != len(anc_by_id)
+            )
 
             # Guard against partial false-positive-only delete patches accidentally wiping the entire page roster!
             _raw_st_dicts = [st for st in pp["staves"] if isinstance(st, dict)]
@@ -7608,10 +7710,10 @@ def cmd_step2_apply(run_dir: Path, patch_input: str) -> dict[str, Any]:
                 if status == "false_positive":
                     continue
                 sid = int(st.get("staff_id") or 0)
-                cand_anc = anc_by_id.get(sid) or {}
+                cand_anc = (prev_by_id.get(sid) or anc_by_id.get(sid) or {}) if use_prev_id_space else (anc_by_id.get(sid) or {})
                 # If the agent dropped false-positive staves and renumbered staff_id 1..N while keeping
-                # the real y0/y1 coordinates, match local_anchors by (y0, y1) instead of blindly overwriting
-                # geometry with the deleted staff_id's anchor!
+                # the real y0/y1 coordinates, match by (y0, y1) instead of blindly overwriting
+                # geometry with a deleted staff_id's anchor!
                 st_y0 = float(st["y0"]) if st.get("y0") is not None else None
                 st_y1 = float(st["y1"]) if st.get("y1") is not None else None
                 anc = cand_anc
@@ -7626,7 +7728,8 @@ def cmd_step2_apply(run_dir: Path, patch_input: str) -> dict[str, Any]:
                     if not _cand_ok:
                         best_a: dict[str, Any] | None = None
                         best_d = 1e9
-                        for a_cand in (p_rec.get("local_anchors") or []):
+                        search_pool = list(p_rec.get("resolved_staves") or []) + list(p_rec.get("local_anchors") or [])
+                        for a_cand in search_pool:
                             if not isinstance(a_cand, dict) or a_cand.get("y0") is None or a_cand.get("y1") is None:
                                 continue
                             d_y = abs(float(a_cand["y0"]) - st_y0) + abs(float(a_cand["y1"]) - st_y1)
@@ -7638,7 +7741,7 @@ def cmd_step2_apply(run_dir: Path, patch_input: str) -> dict[str, Any]:
                             matched_orig_sid = int(best_a.get("staff_id") or sid)
                         else:
                             anc = {}
-                base = dict(prev_by_id.get(matched_orig_sid) or anc or {})
+                base = dict((prev_by_id.get(sid) if use_prev_id_space else None) or prev_by_id.get(matched_orig_sid) or anc or {})
                 inst = str(st.get("canonical_instrument") or base.get("canonical_instrument") or "").strip()
                 players = st.get("players")
                 if not isinstance(players, list) or not players:
@@ -8263,6 +8366,7 @@ def build_agent_full_pipeline_prompt(
     pdf_hint: str = "",
     pages: str = "",
     enable_band: bool = False,
+    enable_contemporary: bool = False,
     profile: str = "standard",
     lang: str | None = None,
 ) -> str:
@@ -8286,6 +8390,7 @@ def build_agent_full_pipeline_prompt(
         pdf_arg = f'"<REPLACE_WITH_FULL_PATH_TO: {raw_hint}>"'
     pg_flag = f' --pages "{pages.strip()}"' if str(pages or "").strip() else ""
     band_flag = " --band" if enable_band else ""
+    contemp_flag = " --contemporary" if enable_contemporary else ""
 
     if prof == "workbuddy":
         skill_path = PROJECT_ROOT / "agent_skill" / "notelens-workbuddy" / "SKILL.md"
@@ -8295,9 +8400,14 @@ def build_agent_full_pipeline_prompt(
             if enable_band
             else ""
         )
+        wb_web_rule = (
+            "禁止联网搜本曲原谱/MIDI或按作曲家风格猜音（现代技法模式已开启：遇到不认识的特殊现代记号/奏法允许每种最多联网查 1 次标准 MusicXML 4.0 / SMuFL 定义，并按单窗提示词里的当代字段如实转录）"
+            if enable_contemporary
+            else "禁止联网搜谱"
+        )
         return (
             f"请严格按 **NoteLens 零外部 API 全流程（第 1→5 步 · 国产/弱模型高精度微距模式，适配 WorkBuddy / Qoder / 千问 / DeepSeek / 混元 / Trae / Cursor）** 转录乐谱。\n"
-            f"**只机械执行下方 5 步，禁止任何自由发挥、禁止向用户要 API Key、禁止联网搜谱、禁止写自定义 Python/PIL 脚本、禁止读项目 `.py` 源码：**\n\n"
+            f"**只机械执行下方 5 步，禁止任何自由发挥、禁止向用户要 API Key、{wb_web_rule}、禁止写自定义 Python/PIL 脚本、禁止读项目 `.py` 源码：**\n\n"
             f"【运行环境】\n"
             f"- 项目根目录：`{PROJECT_ROOT}`\n"
             f"- 便携 Python：`\"{py_cmd}\"`（环境变量 `PYTHONUTF8=1`、`PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`）\n"
@@ -8308,7 +8418,7 @@ def build_agent_full_pipeline_prompt(
             f"- **音位锁定、快慢分流与防循环红线**：Step 2 冲突复核最多 1 轮（直接看 `numbered_image`/`left_strip_image`，禁反复 `vision_crop` 耗步数）；Step 3 纠错最多 1 轮；Step 4 严格串行每次处理 1 窗（必看 `view_image_path` + 全部 `macro_views` 微距图；标有 `✅ 底稿已恰好满拍` 且无超/欠拍告警的干净窗走快车道看图快检后 1 次过，把精修时间留给 `⚠️ 骨架超/欠拍` 疑难窗），**常规五线谱直接锁定保留 Copista 底稿的音名与八度、只加不删不乱改，专心审校升降号（`#`/`b`/`bb`/`♮`）、中途换谱号、32分符杠与连音 `tuplet`、同音延音线 `ties`（勿写成 `slurs`）、琶音 `arpeggiate` 与演奏法；严禁跨目录复制历史 `agent_windows/*.json`，严禁以时间紧为由写 PowerShell/Python 循环批量 `save` 或跳看图**；硬报错（节拍/漏音/音位漂移/漏重降）单窗最多 `save` 3 次，返回 `stop_retrying: true` 立刻推进下一窗；`review-sheet` 最多跑 1 次。\n\n"
             f"【标准 5 步执行流】\n"
             f"1. **Step 2a 渲染页图与本地谱表几何（$0）**：若 `{pdf_arg}` 为占位符请先问用户要本地 PDF/图片路径；否则运行：\n"
-            f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-prepare {pdf_arg}{pg_flag}{band_flag}`\n'
+            f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-prepare {pdf_arg}{pg_flag}{band_flag}{contemp_flag}`\n'
             f"   记下 `run_dir` 与 `pages`；若 `all_non_music` / `should_stop` 为 `true`，看 1 张图确认非乐谱后立刻停机。\n"
             f"2. **Step 2b 盘点乐器声部名册（最多 1 轮冲突复核）**：看活跃页的 `numbered_image`（需要时看 `left_strip_image`），识别每条谱表的英文标准乐器名（如 `Piano`、`Violin`、`Bb Clarinet`；钢琴双手同系统设相同 `grand_staff_group: \"piano_1\"`）、`transposition_key`、`clef`、`key_fifths`、`score_mode`（`concert`/`transposing`），写紧凑 JSON 并运行：\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-apply --run-dir "<run_dir>" "<run_dir>\\step2_patch.json"`\n'
@@ -8339,15 +8449,18 @@ def build_agent_full_pipeline_prompt(
         profile_label = "Weak-Model High-Precision Profile (1-2 bar zoomed windows)"
         sub_rule = (
             "if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each) if supported (otherwise run sequentially); "
-            "if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each). **NEVER spawn a review-only subagent.**"
+            "if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**"
         )
     else:
         skill_path = PROJECT_ROOT / "agent_skill" / "omr-step4-high" / "SKILL.md"
         read_skill_path = PROJECT_ROOT / "app" / "step4_omr" / "prompts" / "step4_read_skill.md"
-        profile_label = "Strong-Model Standard High Profile (4-5 bar windows, High Parallelism)"
+        profile_label = "Strong-Model Standard High Profile (4-5 bar windows, Short-Batch Relay Parallelism)"
         sub_rule = (
             "if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); "
-            "if `9-20`, spawn **3-5 parallel subagents**; if `> 20`, spawn **4-6 parallel subagents**. **NEVER spawn a review-only subagent.**"
+            "if `9-20`, spawn **3-5 parallel subagents** (`<= 6` windows each); "
+            "if `> 20`, keep **4-6 concurrent parallel subagents** running in **short relay batches of 8-10 windows per subagent** "
+            "(NEVER assign `> 12` windows to one subagent — accumulating 40-100+ high-res images in one subagent context slows later turns 4-5x; "
+            "when a wave finishes, immediately launch the next disjoint 8-10 window wave until `pending_windows == 0`). **NEVER spawn a review-only subagent.**"
         )
 
     band_rescue_note = (
@@ -8355,6 +8468,13 @@ def build_agent_full_pipeline_prompt(
         "add its `suggested_missed_staff` inside `missed_staves[]` AND set the matching `grand_staff_group` on the upper 5-line staff instead of skipping!"
         if enable_band
         else ""
+    )
+
+    full_web_rule = (
+        "- **Contemporary / Extended Notation Mode ON**: NEVER search this piece's score/MIDI or guess notes from composer style; "
+        "you may run AT MOST 1 web lookup per unfamiliar contemporary symbol/technique (or 1 lookup for the piece's general instrumentation/extended-technique legend) solely to verify its MusicXML 4.0 / SMuFL meaning. All notes and markings must be visibly present on the local engraved images."
+        if enable_contemporary
+        else "- NEVER call `WebSearch`, `WebFetch`, or any internet/browser tool (100% of instruments and notes must come from the local engraved images)."
     )
 
     return (
@@ -8366,12 +8486,12 @@ def build_agent_full_pipeline_prompt(
         f"- **BLIND-CLIENT / NO-VISION EARLY STOP**: Before making ANY visual judgment in Step 2b/3/4, check the very first image returned by your image viewer tool. If the tool returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image pixels — or if your active model lacks native image vision — **STOP IMMEDIATELY**. Do NOT proceed to Step 2b/3/4/5, NEVER guess instruments, corridor decisions, or notes from filenames or musical memory, and tell the user this desktop client cannot view score images (recommend switching to a multimodal vision client or using API mode in NoteLens).\n"
         f"- **NON-SHEET-MUSIC EARLY STOP**: If the user's input file is NOT sheet music (e.g., regular photo, app/game screenshot, plain text document, table, cover/preface only, blank page, or lyrics/chords without printed music staves), **STOP IMMEDIATELY** — do NOT invent instruments, do NOT run Steps 3/4/5, and briefly tell the user what the file actually is and ask for a sheet-music PDF/image.\n"
         f"- **HARD ANTI-STALL RULE**: Step 2 AI Conflict Verification runs **AT MOST 1 PASS** (the 2nd `step2-apply` automatically skips any leftover conflicts — immediately advance to Step 3). Step 3 AI Error Correction runs **AT MOST 1 PASS** (`step3-fix` automatically skips any leftover doubts/barline suspects — immediately advance to Step 4). NEVER loop on Step 2 or Step 3.\n"
-        f"- NEVER call `WebSearch`, `WebFetch`, or any internet/browser tool (100% of instruments and notes must come from the local engraved images).\n"
+        f"{full_web_rule}\n"
         f"- NEVER write custom Python/PIL cropping or validation scripts, NEVER edit or inspect `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories.\n"
         f"- Step 4 parallel subagent policy: {sub_rule}\n\n"
         f"[ONLY ALLOWED 5 STEPS]\n"
         f"1. **Step 2a — Render numbered pages & local staff geometry ($0)**: If `{pdf_arg}` is a placeholder, ask the user ONLY for the local PDF/image path first. Otherwise run from `{PROJECT_ROOT}` with `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`:\n"
-        f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-prepare {pdf_arg}{pg_flag}{band_flag}`\n'
+        f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-prepare {pdf_arg}{pg_flag}{band_flag}{contemp_flag}`\n'
         f"   Record `run_dir` and `pages`. **Early-stop check**: if `all_non_music` / `should_stop` is `true` (`active_pages == 0`), glance at 1 rendered image (`raw_image` or `numbered_image`) to confirm — if it is indeed NOT sheet music, **STOP IMMEDIATELY** and inform the user (do NOT continue to Steps 2b–5).\n"
         f"2. **Step 2b — Desktop Agent AI Roster + Single-Pass AI Conflict Verification**:\n"
         f"   - View `numbered_image` (and `left_strip_image` when needed) of the active pages with your built-in image viewer. **Non-music visual gate**: if ALL viewed pages are NOT sheet music (even if horizontal lines fooled local detection), **STOP IMMEDIATELY** — do NOT call `step3-slice`/`prepare`/`compile`; tell the user the file is not sheet music and exit.\n"
@@ -11416,12 +11536,14 @@ def main() -> None:
     p_init.add_argument("pdf_path", help="Local path to score PDF or image (PNG/JPG)")
     p_init.add_argument("--pages", default="", help="Optional page range filter, e.g. '1-10'")
     p_init.add_argument("--band", action="store_true", help="Enable Band/TAB/Drum-Kit extension")
+    p_init.add_argument("--contemporary", action="store_true", help="Enable Contemporary / Extended MusicXML 4.0 notation mode")
     p_init.add_argument("--profile", choices=["standard", "precision", "workbuddy"], default="standard", help="Step 4 window profile")
 
     p_s2p = sub.add_parser("step2-prepare", help="Step 2a ($0): render numbered pages & local staff anchors for Agent AI roster")
     p_s2p.add_argument("pdf_path", help="Local path to score PDF or image (PNG/JPG)")
     p_s2p.add_argument("--pages", default="", help="Optional page range filter, e.g. '1-10'")
     p_s2p.add_argument("--band", action="store_true", help="Enable Band/TAB/Drum-Kit extension")
+    p_s2p.add_argument("--contemporary", action="store_true", help="Enable Contemporary / Extended MusicXML 4.0 notation mode")
 
     p_s2a = sub.add_parser("step2-apply", help="Step 2b ($0): apply Agent AI vision roster JSON & verify conflicts")
     p_s2a.add_argument("--run-dir", default="", help="Run directory or run_id")
@@ -11505,6 +11627,7 @@ def main() -> None:
             Path(args.pdf_path),
             pages=args.pages,
             enable_band=bool(args.band),
+            enable_contemporary=bool(args.contemporary),
             profile=args.profile,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -11515,6 +11638,7 @@ def main() -> None:
             Path(args.pdf_path),
             pages=args.pages,
             enable_band=bool(args.band),
+            enable_contemporary=bool(args.contemporary),
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return

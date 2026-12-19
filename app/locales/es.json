@@ -78,7 +78,8 @@
     "cat_instrumentation": "Plantilla",
     "cat_blank": "Página en blanco",
     "cat_text": "Solo texto",
-    "cat_other": "No musical"
+    "cat_other": "No musical",
+    "contemporary_ext_on": "Técnicas contemporáneas: ACTIVADAS"
   },
   "phrases": {
     "NoteLens 乐谱识别工作台": "NoteLens Mesa de Trabajo OMR",
@@ -532,7 +533,9 @@
     "下载缺失权重": "Descargar pesos faltantes",
     "正在检查本地权重...": "Comprobando pesos locales...",
     "API Key（保存到本地 outputs，不进仓库）": "Clave API (guardada localmente)",
-    "Base URL（选预设后自动填入，可手改）": "URL base (editable)"
+    "Base URL（选预设后自动填入，可手改）": "URL base (editable)",
+    "现代技法": "Técnicas contemporáneas",
+    "含微分音、羽毛符杠等当代记谱时开启": "Activar para microtonos, barras en abanico y notación contemporánea"
   },
   "patterns": [
     [

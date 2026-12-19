@@ -56,12 +56,17 @@ jobs:
           gh release download "$RELEASE_TAG" -p "NoteLens-*-win64-portable.zip" -D "$DL"
           WIN_ZIP="$(ls "$DL"/NoteLens-*-win64-portable.zip | head -n 1)"
 
-          # Extract ONLY OS-independent Copista model weights and offline SoundFont
-          unzip -q -o "$WIN_ZIP" "NoteLens/vendor/copisteria/models/*" "NoteLens/app/static/soundfonts/MuseScore_General_HQ.sf3" -d "$RUNNER_TEMP/stage"
+          # Extract ONLY OS-independent Copista/BACHI model weights and offline SoundFont
+          unzip -q -o "$WIN_ZIP" \
+            "NoteLens/vendor/copisteria/models/*" \
+            "NoteLens/vendor/bachi/weights/*" \
+            "NoteLens/app/static/soundfonts/MuseScore_General_HQ.sf3" \
+            -d "$RUNNER_TEMP/stage"
           rm -rf "$DL"
 
           ls -lh "$STAGE/vendor/copisteria/models/"
           ls -lh "$STAGE/vendor/copisteria/models/small/"
+          ls -lh "$STAGE/vendor/bachi/weights/bachi_classical/"
           ls -lh "$STAGE/app/static/soundfonts/MuseScore_General_HQ.sf3"
 
       - name: Install relocatable Python 3.12 and native macOS dependencies
@@ -222,13 +227,17 @@ jobs:
           export PYTHONPATH="$PWD:$PWD/vendor/copisteria/src"
 
           "$PY" -B -X utf8 - << 'PYEOF'
-          import os, app.paths as P, app.i18n as I, app.server as S, copisteria, torch, cv2, fitz, rapidocr_onnxruntime
+          import os, app.paths as P, app.i18n as I, app.server as S, copisteria, torch, cv2, fitz, rapidocr_onnxruntime, lxml, matplotlib, music21, yaml
+          from app.step6_harmony.bachi_runner import get_bachi_status
           assert os.path.isfile('vendor/copisteria/models/evidence-2m.pt')
+          assert os.path.isfile('vendor/bachi/weights/bachi_classical/best_model.pt')
           assert os.path.isfile('app/static/soundfonts/MuseScore_General_HQ.sf3')
+          bst = get_bachi_status()
+          assert bst['bachi_ready'], f'BACHI not ready on macOS: {bst}'
           out_root = P.get_outputs_root()
           assert str(out_root).startswith(os.getcwd()), f'Bad outputs root: {out_root}'
           f_zh = I.load_pil_font(20, 'zh-CN')
-          print('MACOS_IMPORT_OK:', out_root, 'torch', torch.__version__, 'font', type(f_zh).__name__)
+          print('MACOS_IMPORT_OK:', out_root, 'torch', torch.__version__, 'bachi', bst['engine_mode'], 'font', type(f_zh).__name__)
           PYEOF
 
           # Live HTTP server smoke test on port 18000 (file-based check, zero pipe SIGPIPE)

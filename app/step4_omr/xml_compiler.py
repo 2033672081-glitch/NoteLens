@@ -32,6 +32,7 @@ from app.step4_omr.schema import (
     parse_clef_code,
     parse_pitch,
     parse_time_sig,
+    parse_time_sig_spec,
     parse_tremolo,
     pitch_to_midi,
     resolve_drum_piece,
@@ -47,7 +48,7 @@ VALID_DYNAMICS = {
 VALID_ARTICULATIONS = {
     "accent", "strong-accent", "staccato", "tenuto", "detached-legato",
     "staccatissimo", "spiccato", "scoop", "plop", "doit", "falloff",
-    "breath-mark", "caesura", "stress", "unstress",
+    "breath-mark", "caesura", "stress", "unstress", "soft-accent",
 }
 
 VALID_TECHNICAL = {
@@ -55,6 +56,21 @@ VALID_TECHNICAL = {
     "stopped", "snap-pizzicato", "double-tongue", "triple-tongue",
     "heel", "toe", "fingering", "string", "fret", "pluck",
     "hammer-on", "pull-off", "tap", "open", "bend",
+}
+
+CONTEMPORARY_EXTRA_TECHNICAL = {
+    "fingernails", "golpe", "barre", "brass-bend", "flip", "smear",
+    "half-muted", "harmon-mute", "hole", "arrow", "handbell", "other-technical",
+}
+
+VALID_ORNAMENTS = {
+    "trill-mark", "turn", "delayed-turn", "inverted-turn",
+    "mordent", "inverted-mordent", "schleifer",
+}
+
+CONTEMPORARY_EXTRA_ORNAMENTS = {
+    "delayed-inverted-turn", "vertical-turn", "inverted-vertical-turn",
+    "shake", "haydn", "other-ornament",
 }
 
 VALID_PLAY_MUTES = {
@@ -69,6 +85,20 @@ VALID_ACCIDENTALS = {
     "three-quarters-flat", "three-quarters-sharp",
 }
 
+# Full W3C MusicXML 4.0 41-value accidental-value enum (12 common + 29 contemporary microtone/extended values)
+CONTEMPORARY_EXTRA_ACCIDENTALS = {
+    "sharp-down", "sharp-up", "natural-down", "natural-up",
+    "flat-down", "flat-up", "double-sharp-down", "double-sharp-up",
+    "flat-flat-down", "flat-flat-up", "arrow-down", "arrow-up",
+    "triple-sharp", "triple-flat",
+    "slash-quarter-sharp", "slash-sharp", "slash-flat", "double-slash-flat",
+    "sharp-1", "sharp-2", "sharp-3", "sharp-5",
+    "flat-1", "flat-2", "flat-3", "flat-4",
+    "sori", "koron", "other",
+}
+
+ALL_MUSICXML4_ACCIDENTALS = VALID_ACCIDENTALS | CONTEMPORARY_EXTRA_ACCIDENTALS
+
 ACCIDENTAL_ALIASES = {
     "#": "sharp",
     "b": "flat",
@@ -78,6 +108,8 @@ ACCIDENTAL_ALIASES = {
     "x": "double-sharp",
     "bb": "flat-flat",
     "double-flat": "flat-flat",
+    "###": "triple-sharp",
+    "bbb": "triple-flat",
 }
 
 VALID_BAR_STYLES = {
@@ -92,7 +124,19 @@ BEAM_LEVEL_BY_TYPE: dict[str, int] = {
     "64th": 4,
     "128th": 5,
     "256th": 6,
+    "512th": 7,
+    "1024th": 8,
 }
+
+VALID_ENCLOSURES = {
+    "rectangle", "square", "oval", "circle", "bracket", "inverted-bracket",
+    "triangle", "diamond", "pentagon", "hexagon", "heptagon", "octagon",
+    "nonagon", "decagon", "none",
+}
+
+VALID_LINE_TYPES = {"solid", "dashed", "dotted", "wavy"}
+VALID_STAFF_TYPES = {"ossia", "editorial", "cue", "alternate", "regular"}
+VALID_SEMI_PITCHED = {"high", "medium-high", "medium", "medium-low", "low", "very-low"}
 
 
 def _append_barline_el(measure_el: ET.Element, location: str, bl_cfg: Any) -> None:
@@ -126,12 +170,44 @@ def _append_barline_el(measure_el: ET.Element, location: str, bl_cfg: Any) -> No
     has_bs = bs in VALID_BAR_STYLES and bs != "regular"
     has_rep = rep in ("forward", "backward")
     has_end = isinstance(ending, dict) and str(ending.get("type") or "").lower() in ("start", "stop", "discontinue")
-    if not (has_bs or has_rep or has_end):
+    wavy = bl_cfg.get("wavy_line") or bl_cfg.get("wavy-line")
+    has_wavy = (isinstance(wavy, dict) and str(wavy.get("type") or "").lower() in ("start", "stop", "continue")) or (
+        isinstance(wavy, str) and wavy.strip().lower() in ("start", "stop", "continue")
+    )
+    has_segno = bool(bl_cfg.get("segno"))
+    has_coda = bool(bl_cfg.get("coda"))
+    ferm = bl_cfg.get("fermata")
+    has_ferm = bool(ferm)
+    if not (has_bs or has_rep or has_end or has_wavy or has_segno or has_coda or has_ferm):
         return
 
+    # Strict MusicXML 4.0 <barline> DTD order: bar-style, footnote, level, wavy-line, segno, coda, fermata, ending, repeat
     bl_el = ET.SubElement(measure_el, "barline", {"location": location})
     if has_bs:
         ET.SubElement(bl_el, "bar-style").text = bs
+    if has_wavy:
+        if isinstance(wavy, dict):
+            w_attrs = {"type": str(wavy["type"]).strip().lower(), "number": str(wavy.get("number", 1))}
+        else:
+            w_attrs = {"type": str(wavy).strip().lower(), "number": "1"}
+        ET.SubElement(bl_el, "wavy-line", w_attrs)
+    if has_segno:
+        ET.SubElement(bl_el, "segno")
+    if has_coda:
+        ET.SubElement(bl_el, "coda")
+    if has_ferm:
+        f_type = "upright"
+        f_shape = ""
+        if isinstance(ferm, dict):
+            ft = str(ferm.get("type") or "upright").strip().lower()
+            if ft in ("upright", "inverted"):
+                f_type = ft
+            f_shape = str(ferm.get("shape") or ferm.get("value") or "").strip().lower()
+        elif isinstance(ferm, str):
+            f_shape = ferm.strip().lower()
+        f_el = ET.SubElement(bl_el, "fermata", {"type": f_type})
+        if f_shape in VALID_FERMATA_SHAPES:
+            f_el.text = f_shape
     if has_end:
         e_attrs = {
             "number": str(ending.get("number") or "1"),
@@ -267,10 +343,21 @@ def _beam_grace_runs_and_mark_after_grace(evs: list[dict[str, Any]], clef_code: 
     _flush_grace()
 
 
+def _additive_group_index(onset_q: Fraction, groups_q: list[Fraction]) -> int:
+    """Return 0-based additive/compound meter beat-group index for `onset_q` (e.g. 4+4+3/16)."""
+    acc = Fraction(0, 1)
+    for idx, gq in enumerate(groups_q):
+        acc += gq
+        if onset_q < acc - Fraction(1, 1024):
+            return idx
+    return max(0, len(groups_q) - 1)
+
+
 def _sanitize_voice_beams_inplace(
     evs: list[dict[str, Any]],
     *,
     ts_parsed: tuple[int, int, Fraction] | None = None,
+    ts_groups_q: list[Fraction] | None = None,
     unmeasured: bool = False,
     unify_stems: bool = True,
     clef_code: str = "G2",
@@ -297,8 +384,12 @@ def _sanitize_voice_beams_inplace(
         if not ev.get("grace") and not ev.get("chord")
     )
 
+    locked_by_vlm: set[int] = set()
     if has_lyrics or ((unmeasured or is_cross_staff_voice) and has_explicit_beams):
-        # Preserve VLM grouping while enforcing strict legality (no cross-rest beams, valid levels 1..L)
+        # Preserve VLM explicit beam groups while enforcing strict legality (no cross-rest beams, valid levels 1..L).
+        # For vocal tracks (has_lyrics), standalone flags are syllabic and stay un-beamed; for instrumental
+        # cross-staff/unmeasured voices where the VLM only beamed a cross-staff passage (e.g. Ravel m.35/m.37),
+        # lock the explicit VLM groups and fall through to auto-beam any remaining un-beamed metric/tuplet runs!
         groups: list[list[int]] = []
         cur_group: list[int] = []
 
@@ -348,8 +439,11 @@ def _sanitize_voice_beams_inplace(
                 ev.pop("beams", None)
         _flush()
         for grp in groups:
-            _apply_beam_levels_to_group(evs, grp, unify_stems=(unify_stems and not is_cross_staff_voice), clef_code=clef_code)
-        return
+            st_in_g = {int(evs[idx].get("staff") or 1) for idx in grp}
+            _apply_beam_levels_to_group(evs, grp, unify_stems=(unify_stems and len(st_in_g) <= 1), clef_code=clef_code)
+            locked_by_vlm.update(grp)
+        if has_lyrics:
+            return
 
     # Cross-staff alternating voice without explicit VLM beams (e.g. Ravel cadenza waterfalls):
     # Automatically group each alternating staff cycle (e.g. S2 chord -> S1 4 notes) under one clean cross-staff beam
@@ -450,11 +544,27 @@ def _sanitize_voice_beams_inplace(
         ntype = str(ev.get("type") or "quarter").lower()
         max_lvl = BEAM_LEVEL_BY_TYPE.get(ntype, 0)
         dur_q = event_quarters(ev)
-        ev_beat_idx = int(onset_q // beat_unit) if beat_unit > 0 else 0
+        if ts_groups_q and not unmeasured:
+            ev_beat_idx = _additive_group_index(onset_q, ts_groups_q)
+        else:
+            ev_beat_idx = int(onset_q // beat_unit) if beat_unit > 0 else 0
 
         tup = ev.get("tuplet") if isinstance(ev.get("tuplet"), dict) else None
+        tups_list = ev.get("tuplets") if isinstance(ev.get("tuplets"), list) else None
+        if tups_list:
+            outer_tup = next((t for t in tups_list if isinstance(t, dict)), None)
+            tup = outer_tup or tup
         tup_act = str(tup.get("action") or "").lower() if tup else ""
         _, ev_trem_type = parse_tremolo(ev)
+
+        if i in locked_by_vlm:
+            _flush_metric()
+            if tup_act == "stop":
+                in_tuplet_id = None
+            elif tup_act == "start":
+                in_tuplet_id = int(tup.get("number") or 1)
+            onset_q += dur_q
+            continue
 
         if kind != "note" or max_lvl == 0 or ev_trem_type in ("start", "stop"):
             ev.pop("beams", None)
@@ -486,7 +596,8 @@ def _sanitize_voice_beams_inplace(
     _flush_metric()
 
     for grp in groups:
-        _apply_beam_levels_to_group(evs, grp, unify_stems=unify_stems, clef_code=clef_code)
+        st_in_g = {int(evs[idx].get("staff") or 1) for idx in grp}
+        _apply_beam_levels_to_group(evs, grp, unify_stems=(unify_stems and len(st_in_g) <= 1), clef_code=clef_code)
 
 
 def _auto_infer_tuplet_actions_inplace(evs: list[dict[str, Any]]) -> None:
@@ -577,14 +688,19 @@ def sanitize_measures_ties_and_beams(
 ) -> list[dict[str, Any]]:
     """Strip physically impossible ties (across rests or different pitches) and normalize all beams by meter."""
     active_ts_parsed: tuple[int, int, Fraction] | None = None
+    active_ts_groups_q: list[Fraction] | None = None
     cur_clefs = dict(init_clefs or {1: "G2"})
 
     for m in measures:
         ts_s = m.get("time_sig") or m.get("time_signature")
         if ts_s:
-            p = parse_time_sig(str(ts_s))
-            if p is not None:
-                active_ts_parsed = p
+            ts_sp = parse_time_sig_spec(ts_s)
+            if ts_sp is not None and not ts_sp.get("senza_misura"):
+                active_ts_parsed = (int(ts_sp["total_beats"]), int(ts_sp["beat_type"]), ts_sp["quarters_per_bar"])
+                active_ts_groups_q = ts_sp.get("groups_q")
+            elif ts_sp is not None and ts_sp.get("senza_misura"):
+                active_ts_parsed = None
+                active_ts_groups_q = None
         for ac in m.get("attributes_changes") or []:
             if isinstance(ac, dict) and ac.get("clef"):
                 cur_clefs[int(ac.get("staff") or 1)] = str(ac["clef"])
@@ -619,6 +735,7 @@ def sanitize_measures_ties_and_beams(
                 _sanitize_voice_beams_inplace(
                     evs,
                     ts_parsed=active_ts_parsed,
+                    ts_groups_q=active_ts_groups_q,
                     unmeasured=unmeasured,
                     unify_stems=(voices_per_staff.get(st_k, 1) == 1),
                     clef_code=cur_clefs.get(st_k, "G2"),
@@ -641,10 +758,24 @@ def sanitize_measures_ties_and_beams(
                     seq.append([ev])
 
     for vid, onsets in voice_onsets.items():
-        # Pass 1: validate every 'start' has a matching pitch in the immediately next onset (not a rest!)
+        def _ev_tie_types(e: dict[str, Any]) -> list[str]:
+            out_t: list[str] = []
+            for t_it in (e.get("ties") or []):
+                tk = str(t_it.get("type") if isinstance(t_it, dict) else t_it or "").strip().lower()
+                if tk in ("let-ring", "let_ring", "lv", "l.v."):
+                    tk = "let-ring"
+                if tk:
+                    out_t.append(tk)
+            return out_t
+
+        # Pass 1: validate every 'start' matches either:
+        #   (a) the same pitch in the immediately next onset (oi + 1), OR
+        #   (b) an arpeggiated/broken-chord tie to the same pitch at oi + 2..oi + 6 that explicitly carries 'stop'/'continue'
+        #       with no intervening rest or same-pitch onset (e.g. piano F#4 -> G#4 -> [F#4, G#4] chord).
         valid_next_pitches: list[set[str]] = [set() for _ in range(len(onsets))]
         for oi, grp in enumerate(onsets):
             next_grp = onsets[oi + 1] if oi + 1 < len(onsets) else None
+            next_is_rest = bool(next_grp and any(str(e.get("kind") or "note").lower() != "note" for e in next_grp))
             next_pitches = (
                 {
                     str(e.get("pitch") or "").strip().upper()
@@ -655,21 +786,112 @@ def sanitize_measures_ties_and_beams(
                 else set()
             )
             for ev in grp:
-                ties = [str(t).strip().lower() for t in (ev.get("ties") or [])]
+                ties_raw_items = list(ev.get("ties") or [])
+                ties_line_types: dict[str, str] = {}
+                ties: list[str] = []
+                for t_it in ties_raw_items:
+                    if isinstance(t_it, dict):
+                        tk = str(t_it.get("type") or "").strip().lower()
+                        lt = str(t_it.get("line_type") or t_it.get("line-type") or "").strip().lower()
+                    else:
+                        tk = str(t_it).strip().lower()
+                        lt = ""
+                    if tk in ("let-ring", "let_ring", "lv", "l.v."):
+                        tk = "let-ring"
+                    if tk:
+                        ties.append(tk)
+                        if lt in VALID_LINE_TYPES:
+                            ties_line_types[tk] = lt
                 is_note = str(ev.get("kind") or "note").lower() == "note"
                 p = str(ev.get("pitch") or "").strip().upper()
                 has_incoming = bool(is_note and p and p in valid_next_pitches[oi])
                 if not ties and not has_incoming:
                     continue
-                new_ties: list[str] = []
+                new_ties: list[Any] = []
+                def _pack_tie(tk_val: str) -> Any:
+                    lt_v = ties_line_types.get(tk_val)
+                    return {"type": tk_val, "line_type": lt_v} if lt_v else tk_val
                 # Auto-close any valid incoming tie on matching pitch so a valid 'start' never becomes dangling!
                 if has_incoming:
-                    new_ties.append("stop")
-                if "start" in ties:
-                    if is_note and p and p in next_pitches:
-                        new_ties.append("start")
+                    new_ties.append(_pack_tie("stop"))
+                if "start" in ties and is_note and p:
+                    if p in next_pitches:
+                        new_ties.append(_pack_tie("start"))
                         valid_next_pitches[oi + 1].add(p)
+                    elif not next_is_rest:
+                        max_look = min(len(onsets), oi + 7)
+                        for oj in range(oi + 2, max_look):
+                            cand_grp = onsets[oj]
+                            if any(str(e.get("kind") or "note").lower() != "note" for e in cand_grp):
+                                break
+                            matched_ev = None
+                            for ce in cand_grp:
+                                if str(ce.get("pitch") or "").strip().upper() == p:
+                                    matched_ev = ce
+                                    break
+                            if matched_ev is not None:
+                                ct_types = _ev_tie_types(matched_ev)
+                                if "stop" in ct_types or "continue" in ct_types:
+                                    new_ties.append(_pack_tie("start"))
+                                    valid_next_pitches[oj].add(p)
+                                break
+                if "continue" in ties and is_note and not any((x["type"] if isinstance(x, dict) else x) == "continue" for x in new_ties):
+                    new_ties.append(_pack_tie("continue"))
+                if "let-ring" in ties and is_note and not any((x["type"] if isinstance(x, dict) else x) == "let-ring" for x in new_ties):
+                    new_ties.append(_pack_tie("let-ring"))
                 ev["ties"] = new_ties
+
+    # If a measure has an orphaned all-grace voice (no preceding real note) or >=2 voices ending with
+    # trailing after-grace runs, at most ONE voice can sit last before </measure> without a following <backup>.
+    # Migrate any orphaned / secondary trailing-grace runs to the start of the matching voice in the next measure.
+    for m_idx, m in enumerate(measures):
+        voices_m = _iter_measure_voices(m)
+        trailing_vs: list[tuple[dict[str, Any], int, bool]] = []
+        for v in voices_m:
+            evs = v.get("events") or []
+            if not evs or not isinstance(evs[-1], dict) or not evs[-1].get("grace"):
+                continue
+            first_gr = len(evs) - 1
+            while first_gr > 0 and isinstance(evs[first_gr - 1], dict) and evs[first_gr - 1].get("grace"):
+                first_gr -= 1
+            has_real_before = any(
+                isinstance(e, dict) and not e.get("grace") and str(e.get("kind") or "note").lower() == "note"
+                for e in evs[:first_gr]
+            )
+            trailing_vs.append((v, first_gr, has_real_before))
+        if not trailing_vs:
+            continue
+        # Keep the last voice that has a real note before its trailing grace run in this measure;
+        # migrate any orphaned (no real note before) or secondary trailing-grace runs to next measure if possible.
+        keep_v = next((v for v, _, has_real in reversed(trailing_vs) if has_real), None)
+        next_m = measures[m_idx + 1] if m_idx + 1 < len(measures) else None
+        next_voices = _iter_measure_voices(next_m) if next_m is not None else []
+        for v, first_gr, has_real in trailing_vs:
+            if v is keep_v:
+                continue
+            if not next_voices:
+                continue
+            vid = int(v.get("voice") or 1)
+            d_st = int(v.get("default_staff") or 1)
+            target_v = next((nv for nv in next_voices if int(nv.get("voice") or 1) == vid), None)
+            if target_v is None:
+                target_v = next((nv for nv in next_voices if int(nv.get("default_staff") or 1) == d_st), None)
+            if target_v is None:
+                continue
+            t_evs = target_v.get("events")
+            if not isinstance(t_evs, list) or not t_evs:
+                continue
+            # Only migrate onto a real note (not a rest)
+            first_non_gr = next((e for e in t_evs if isinstance(e, dict) and not e.get("grace")), None)
+            if not first_non_gr or str(first_non_gr.get("kind") or "note").lower() != "note":
+                continue
+            evs = v.get("events") or []
+            migrated = evs[first_gr:]
+            v["events"] = evs[:first_gr]
+            for ge in migrated:
+                if isinstance(ge, dict):
+                    ge.pop("after_grace", None)
+            target_v["events"] = migrated + t_evs
 
     return measures
 
@@ -764,12 +986,17 @@ VALID_FERMATA_SHAPES = {
 }
 
 
-def _normalize_accidental(acc: str | None) -> str | None:
+def _normalize_accidental(acc: Any, *, contemporary: bool = False) -> str | None:
+    if not acc:
+        return None
+    if isinstance(acc, dict):
+        acc = acc.get("value") or acc.get("type") or acc.get("accidental")
     if not acc:
         return None
     s = str(acc).strip().lower()
     s = ACCIDENTAL_ALIASES.get(s, s)
-    return s if s in VALID_ACCIDENTALS else None
+    allowed = ALL_MUSICXML4_ACCIDENTALS if contemporary else VALID_ACCIDENTALS
+    return s if s in allowed else None
 
 
 def _compute_divisions(measures: list[dict[str, Any]]) -> int:
@@ -910,6 +1137,93 @@ def _normalize_direction_dict(d: dict[str, Any]) -> dict[str, Any]:
         else:
             out["dash_type"] = str(ds)
         return out
+    if "bracket" in d:
+        bk = d["bracket"]
+        out["type"] = "bracket"
+        if isinstance(bk, dict):
+            out["bracket_type"] = bk.get("bracket_type") or bk.get("type") or "start"
+            for _k in ("line_end", "line-end", "line_type", "line-type", "number", "text"):
+                if bk.get(_k) is not None:
+                    out[_k.replace("-", "_")] = bk[_k]
+        else:
+            out["bracket_type"] = str(bk)
+        return out
+    if "harp_pedals" in d or "harp-pedals" in d:
+        hp = d.get("harp_pedals") if "harp_pedals" in d else d.get("harp-pedals")
+        out["type"] = "harp_pedals"
+        out["pedals"] = hp
+        return out
+    if "damp_all" in d or "damp-all" in d:
+        out["type"] = "damp_all"
+        return out
+    if "damp" in d:
+        out["type"] = "damp"
+        return out
+    if "eyeglasses" in d:
+        out["type"] = "eyeglasses"
+        return out
+    if "staff_divide" in d or "staff-divide" in d:
+        sd_v = d.get("staff_divide") if "staff_divide" in d else d.get("staff-divide")
+        out["type"] = "staff_divide"
+        out["divide_type"] = sd_v.get("type") if isinstance(sd_v, dict) else str(sd_v)
+        return out
+    if "principal_voice" in d or "principal-voice" in d:
+        pv = d.get("principal_voice") if "principal_voice" in d else d.get("principal-voice")
+        out["type"] = "principal_voice"
+        if isinstance(pv, dict):
+            out["voice_type"] = pv.get("voice_type") or pv.get("type") or "start"
+            if pv.get("symbol") is not None:
+                out["symbol"] = pv["symbol"]
+            if pv.get("number") is not None:
+                out["number"] = pv["number"]
+        else:
+            out["voice_type"] = str(pv)
+        return out
+    if "string_mute" in d or "string-mute" in d:
+        sm = d.get("string_mute") if "string_mute" in d else d.get("string-mute")
+        out["type"] = "string_mute"
+        if isinstance(sm, dict):
+            out["mute_type"] = sm.get("mute_type") or sm.get("type") or "on"
+        else:
+            out["mute_type"] = str(sm)
+        return out
+    if "percussion" in d:
+        pc = d["percussion"]
+        out["type"] = "percussion"
+        if isinstance(pc, dict):
+            out.update({k: v for k, v in pc.items() if k != "type"})
+            if pc.get("kind") or pc.get("category") or pc.get("type"):
+                out["perc_kind"] = pc.get("kind") or pc.get("category") or pc.get("type")
+        else:
+            out["perc_kind"] = "other-percussion"
+            out["value"] = str(pc)
+        return out
+    if "scordatura" in d:
+        out["type"] = "scordatura"
+        out["accords"] = d["scordatura"]
+        return out
+    if "accordion_registration" in d or "accordion-registration" in d:
+        ar = d.get("accordion_registration") if "accordion_registration" in d else d.get("accordion-registration")
+        out["type"] = "accordion_registration"
+        if isinstance(ar, dict):
+            out.update(ar)
+        return out
+    if "symbol" in d:
+        sy = d["symbol"]
+        out["type"] = "symbol"
+        if isinstance(sy, dict):
+            out.update(sy)
+        else:
+            out["smufl"] = str(sy)
+        return out
+    if "other_direction" in d or "other-direction" in d:
+        od = d.get("other_direction") if "other_direction" in d else d.get("other-direction")
+        out["type"] = "other_direction"
+        if isinstance(od, dict):
+            out.update(od)
+        else:
+            out["text"] = str(od)
+        return out
     return out
 
 
@@ -977,6 +1291,8 @@ def _emit_single_direction(
     d: dict[str, Any],
     n_staves: int,
     default_staff: int = 1,
+    *,
+    contemporary_extension: bool = False,
 ) -> None:
     dtype = str(d.get("type") or "").strip().lower()
     if not dtype:
@@ -985,7 +1301,7 @@ def _emit_single_direction(
     if dtype in ("octave_shift", "octave-shift"):
         _ot_pl = str(d.get("shift_type") or d.get("val") or "").strip().lower()
         _def_pl = "below" if _ot_pl == "up" else "above"
-    elif dtype in ("metronome", "rehearsal"):
+    elif dtype in ("metronome", "rehearsal", "bracket", "principal_voice", "principal-voice", "string_mute", "string-mute", "percussion", "scordatura", "accordion_registration", "accordion-registration", "symbol"):
         _def_pl = "above"
     else:
         _def_pl = "below"
@@ -1033,6 +1349,9 @@ def _emit_single_direction(
                 attrs["font-weight"] = "bold"
             if d.get("font_size"):
                 attrs["font-size"] = str(d["font_size"])
+            enc = str(d.get("enclosure") or "").strip().lower()
+            if enc in VALID_ENCLOSURES:
+                attrs["enclosure"] = enc
             ET.SubElement(dt, "words", attrs).text = txt
     elif dtype == "dynamics":
         val = str(d.get("val") or d.get("text") or "").strip().lower()
@@ -1062,25 +1381,56 @@ def _emit_single_direction(
     elif dtype == "metronome":
         dt = ET.SubElement(dir_el, "direction-type")
         met = ET.SubElement(dt, "metronome", {"parentheses": "yes" if d.get("parentheses") else "no"})
-        bu = str(d.get("beat_unit") or "quarter").strip().lower()
-        has_dot = bool(d.get("beat_unit_dot"))
-        ET.SubElement(met, "beat-unit").text = bu
-        if has_dot:
-            ET.SubElement(met, "beat-unit-dot")
-        if d.get("beat_unit_2"):
-            ET.SubElement(met, "beat-unit").text = str(d["beat_unit_2"]).strip().lower()
-            if d.get("beat_unit_dot_2"):
-                ET.SubElement(met, "beat-unit-dot")
+        mn_left = d.get("metronome_notes_left")
+        mn_right = d.get("metronome_notes_right")
+        if contemporary_extension and isinstance(mn_left, list) and mn_left:
+            def _emit_met_notes(notes_list: list[Any]) -> None:
+                for mn in notes_list:
+                    if not isinstance(mn, dict):
+                        continue
+                    mn_el = ET.SubElement(met, "metronome-note")
+                    ET.SubElement(mn_el, "metronome-type").text = str(mn.get("type") or "eighth").strip().lower()
+                    for _ in range(max(0, min(3, int(mn.get("dots") or 0)))):
+                        ET.SubElement(mn_el, "metronome-dot")
+                    for b_num, b_val in sorted((mn.get("beams") or {}).items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 99):
+                        bv = str(b_val).strip().lower()
+                        if bv in ("begin", "continue", "end", "forward hook", "backward hook"):
+                            ET.SubElement(mn_el, "metronome-beam", {"number": str(b_num)}).text = bv
+                    if str(mn.get("tied") or "").strip().lower() in ("start", "stop"):
+                        ET.SubElement(mn_el, "metronome-tied", {"type": str(mn["tied"]).strip().lower()})
+                    mtup = mn.get("tuplet")
+                    if isinstance(mtup, dict) and str(mtup.get("type") or "").strip().lower() in ("start", "stop"):
+                        mt_attrs = {"type": str(mtup["type"]).strip().lower()}
+                        if mtup.get("bracket") is not None:
+                            mt_attrs["bracket"] = "yes" if mtup["bracket"] else "no"
+                        mt_el = ET.SubElement(mn_el, "metronome-tuplet", mt_attrs)
+                        if mtup.get("actual") is not None and mtup.get("normal") is not None:
+                            ET.SubElement(mt_el, "actual-notes").text = str(int(mtup["actual"]))
+                            ET.SubElement(mt_el, "normal-notes").text = str(int(mtup["normal"]))
+            _emit_met_notes(mn_left)
+            if isinstance(mn_right, list) and mn_right:
+                ET.SubElement(met, "metronome-relation").text = str(d.get("metronome_relation") or "equals").strip()
+                _emit_met_notes(mn_right)
         else:
-            pm_raw = str(d.get("per_minute") or "100").strip()
-            ET.SubElement(met, "per-minute").text = pm_raw
-            if "tempo" not in sound_attrs:
-                m_pm = re.search(r"\d+(?:\.\d+)?", pm_raw)
-                if m_pm:
-                    q_mult = float(TYPE_TO_QUARTERS.get(bu, Fraction(1, 1))) * (1.5 if has_dot else 1.0)
-                    q_bpm = round(float(m_pm.group(0)) * q_mult, 2)
-                    if q_bpm > 0:
-                        sound_attrs["tempo"] = str(int(q_bpm) if abs(q_bpm - round(q_bpm)) < 1e-6 else q_bpm)
+            bu = str(d.get("beat_unit") or "quarter").strip().lower()
+            has_dot = bool(d.get("beat_unit_dot"))
+            ET.SubElement(met, "beat-unit").text = bu
+            if has_dot:
+                ET.SubElement(met, "beat-unit-dot")
+            if d.get("beat_unit_2"):
+                ET.SubElement(met, "beat-unit").text = str(d["beat_unit_2"]).strip().lower()
+                if d.get("beat_unit_dot_2"):
+                    ET.SubElement(met, "beat-unit-dot")
+            else:
+                pm_raw = str(d.get("per_minute") or "100").strip()
+                ET.SubElement(met, "per-minute").text = pm_raw
+                if "tempo" not in sound_attrs:
+                    m_pm = re.search(r"\d+(?:\.\d+)?", pm_raw)
+                    if m_pm:
+                        q_mult = float(TYPE_TO_QUARTERS.get(bu, Fraction(1, 1))) * (1.5 if has_dot else 1.0)
+                        q_bpm = round(float(m_pm.group(0)) * q_mult, 2)
+                        if q_bpm > 0:
+                            sound_attrs["tempo"] = str(int(q_bpm) if abs(q_bpm - round(q_bpm)) < 1e-6 else q_bpm)
         if d.get("extra_text"):
             dt2 = ET.SubElement(dir_el, "direction-type")
             ET.SubElement(dt2, "words", {"font-weight": "bold"}).text = " " + str(d["extra_text"]).lstrip()
@@ -1131,6 +1481,194 @@ def _emit_single_direction(
         dt = ET.SubElement(dir_el, "direction-type")
         ET.SubElement(dt, "coda")
         sound_attrs.setdefault("coda", str(d.get("id") or "coda1"))
+    elif dtype == "bracket":
+        bt = str(d.get("bracket_type") or d.get("val") or "start").strip().lower()
+        if bt not in ("start", "stop", "continue"):
+            bt = "start"
+        txt = str(d.get("text") or "").strip()
+        if bt == "start" and txt:
+            dt_w = ET.SubElement(dir_el, "direction-type")
+            ET.SubElement(dt_w, "words", {"font-style": "italic"}).text = txt
+        dt_b = ET.SubElement(dir_el, "direction-type")
+        le = str(d.get("line_end") or d.get("line-end") or ("down" if bt == "stop" else "none")).strip().lower()
+        if le not in ("up", "down", "both", "arrow", "none"):
+            le = "none"
+        bk_attrs: dict[str, str] = {
+            "type": bt,
+            "number": str(d.get("number", 1)),
+            "line-end": le,
+        }
+        lt = str(d.get("line_type") or d.get("line-type") or "").strip().lower()
+        if lt in ("solid", "dashed", "dotted", "wavy"):
+            bk_attrs["line-type"] = lt
+        ET.SubElement(dt_b, "bracket", bk_attrs)
+    elif dtype in ("harp_pedals", "harp-pedals"):
+        pedals_raw = d.get("pedals") or d.get("tuning") or d.get("val")
+        if not isinstance(pedals_raw, list) or not pedals_raw:
+            measure_el.remove(dir_el)
+            return
+        dt = ET.SubElement(dir_el, "direction-type")
+        hp_el = ET.SubElement(dt, "harp-pedals")
+        emitted_pt = 0
+        for p_item in pedals_raw:
+            p_step = ""
+            p_alt = 0
+            if isinstance(p_item, dict):
+                p_step = str(p_item.get("step") or p_item.get("pedal_step") or "").strip().upper()
+                try:
+                    p_alt = int(p_item.get("alter") if p_item.get("alter") is not None else p_item.get("pedal_alter", 0))
+                except (TypeError, ValueError):
+                    p_alt = 0
+            elif isinstance(p_item, str):
+                ps = p_item.strip()
+                if ps:
+                    p_step = ps[0].upper()
+                    rest_s = ps[1:].strip().lower()
+                    if rest_s in ("#", "sharp", "+1", "1"):
+                        p_alt = 1
+                    elif rest_s in ("b", "flat", "-1"):
+                        p_alt = -1
+                    else:
+                        p_alt = 0
+            if p_step in ("A", "B", "C", "D", "E", "F", "G"):
+                pt_el = ET.SubElement(hp_el, "pedal-tuning")
+                ET.SubElement(pt_el, "pedal-step").text = p_step
+                ET.SubElement(pt_el, "pedal-alter").text = str(max(-1, min(1, p_alt)))
+                emitted_pt += 1
+        if emitted_pt == 0:
+            measure_el.remove(dir_el)
+            return
+    elif dtype == "damp":
+        dt = ET.SubElement(dir_el, "direction-type")
+        ET.SubElement(dt, "damp")
+    elif dtype in ("damp_all", "damp-all"):
+        dt = ET.SubElement(dir_el, "direction-type")
+        ET.SubElement(dt, "damp-all")
+    elif dtype == "eyeglasses":
+        dt = ET.SubElement(dir_el, "direction-type")
+        ET.SubElement(dt, "eyeglasses")
+    elif dtype in ("staff_divide", "staff-divide"):
+        sdt = str(d.get("divide_type") or d.get("val") or "down").strip().lower()
+        if sdt not in ("down", "up", "up-down"):
+            sdt = "down"
+        dt = ET.SubElement(dir_el, "direction-type")
+        ET.SubElement(dt, "staff-divide", {"type": sdt})
+    elif dtype in ("principal_voice", "principal-voice"):
+        pvt = str(d.get("voice_type") or d.get("val") or "start").strip().lower()
+        if pvt not in ("start", "stop"):
+            pvt = "start"
+        sym_raw = str(d.get("symbol") or ("Hauptstimme" if pvt == "start" else "none")).strip()
+        sym_map = {
+            "h": "Hauptstimme", "hauptstimme": "Hauptstimme",
+            "n": "Nebenstimme", "nebenstimme": "Nebenstimme",
+            "plain": "plain", "none": "none",
+        }
+        sym = sym_map.get(sym_raw.lower(), "Hauptstimme" if pvt == "start" else "none")
+        dt = ET.SubElement(dir_el, "direction-type")
+        pv_el = ET.SubElement(dt, "principal-voice", {
+            "type": pvt,
+            "symbol": sym,
+            "number": str(d.get("number", 1)),
+        })
+        if d.get("text"):
+            pv_el.text = str(d["text"])
+    elif dtype in ("string_mute", "string-mute"):
+        smt = str(d.get("mute_type") or d.get("val") or "on").strip().lower()
+        if smt not in ("on", "off"):
+            smt = "on"
+        dt = ET.SubElement(dir_el, "direction-type")
+        ET.SubElement(dt, "string-mute", {"type": smt})
+    elif contemporary_extension and dtype == "percussion":
+        p_kind = str(d.get("perc_kind") or d.get("category") or d.get("kind") or "").strip().lower()
+        p_val = str(d.get("value") or d.get("val") or d.get("text") or "").strip()
+        _PERC_SIMPLE = {"glass", "metal", "wood", "pitched", "membrane", "effect", "stick-location"}
+        dt = ET.SubElement(dir_el, "direction-type")
+        perc_el = ET.SubElement(dt, "percussion")
+        if p_kind == "timpani":
+            ET.SubElement(perc_el, "timpani")
+        elif p_kind == "beater":
+            b_attrs: dict[str, str] = {}
+            if str(d.get("tip") or "").strip().lower() in ("up", "down", "left", "right", "northwest", "northeast", "southeast", "southwest"):
+                b_attrs["tip"] = str(d["tip"]).strip().lower()
+            ET.SubElement(perc_el, "beater", b_attrs).text = p_val or "yarn"
+        elif p_kind == "stick":
+            st_attrs: dict[str, str] = {}
+            if str(d.get("tip") or "").strip().lower() in ("up", "down", "left", "right", "northwest", "northeast", "southeast", "southwest"):
+                st_attrs["tip"] = str(d["tip"]).strip().lower()
+            st_el = ET.SubElement(perc_el, "stick", st_attrs)
+            ET.SubElement(st_el, "stick-type").text = str(d.get("stick_type") or p_val or "bass drum").strip()
+            ET.SubElement(st_el, "stick-material").text = str(d.get("stick_material") or "medium").strip()
+        elif p_kind in _PERC_SIMPLE:
+            ET.SubElement(perc_el, p_kind).text = p_val or p_kind
+        else:
+            op_attrs: dict[str, str] = {}
+            if d.get("smufl"):
+                op_attrs["smufl"] = str(d["smufl"]).strip()
+            ET.SubElement(perc_el, "other-percussion", op_attrs).text = p_val or p_kind or "percussion"
+    elif contemporary_extension and dtype == "scordatura":
+        accords_raw = d.get("accords") or d.get("tuning") or d.get("val")
+        if not isinstance(accords_raw, list) or not accords_raw:
+            measure_el.remove(dir_el)
+            return
+        dt = ET.SubElement(dir_el, "direction-type")
+        sc_el = ET.SubElement(dt, "scordatura")
+        emitted_ac = 0
+        for idx_a, ac_item in enumerate(accords_raw, start=1):
+            if not isinstance(ac_item, dict):
+                continue
+            s_num = int(ac_item.get("string") or idx_a)
+            t_step = str(ac_item.get("step") or ac_item.get("tuning_step") or "").strip().upper()
+            t_oct = ac_item.get("octave") if ac_item.get("octave") is not None else ac_item.get("tuning_octave")
+            t_alt = ac_item.get("alter") if ac_item.get("alter") is not None else ac_item.get("tuning_alter", 0)
+            if t_step in ("A", "B", "C", "D", "E", "F", "G") and t_oct is not None:
+                ac_el = ET.SubElement(sc_el, "accord", {"string": str(max(1, s_num))})
+                ET.SubElement(ac_el, "tuning-step").text = t_step
+                try:
+                    af = float(t_alt)
+                    if abs(af) > 1e-6:
+                        ET.SubElement(ac_el, "tuning-alter").text = str(int(af)) if af.is_integer() else str(af)
+                except (TypeError, ValueError):
+                    pass
+                ET.SubElement(ac_el, "tuning-octave").text = str(int(t_oct))
+                emitted_ac += 1
+        if emitted_ac == 0:
+            measure_el.remove(dir_el)
+            return
+    elif contemporary_extension and dtype in ("accordion_registration", "accordion-registration"):
+        dt = ET.SubElement(dir_el, "direction-type")
+        ar_el = ET.SubElement(dt, "accordion-registration")
+        if d.get("high") or d.get("accordion_high"):
+            ET.SubElement(ar_el, "accordion-high")
+        mid_v = d.get("middle") if d.get("middle") is not None else d.get("accordion_middle")
+        if mid_v is not None:
+            try:
+                mi = int(mid_v)
+                if 1 <= mi <= 3:
+                    ET.SubElement(ar_el, "accordion-middle").text = str(mi)
+            except (TypeError, ValueError):
+                pass
+        if d.get("low") or d.get("accordion_low"):
+            ET.SubElement(ar_el, "accordion-low")
+    elif contemporary_extension and dtype == "symbol":
+        smufl_val = str(d.get("smufl") or d.get("val") or "").strip()
+        if not smufl_val:
+            measure_el.remove(dir_el)
+            return
+        dt = ET.SubElement(dir_el, "direction-type")
+        ET.SubElement(dt, "symbol").text = smufl_val
+    elif contemporary_extension and dtype in ("other_direction", "other-direction"):
+        txt = str(d.get("text") or d.get("val") or "").strip()
+        smufl_val = str(d.get("smufl") or "").strip()
+        if not txt and not smufl_val:
+            measure_el.remove(dir_el)
+            return
+        dt = ET.SubElement(dir_el, "direction-type")
+        od_attrs: dict[str, str] = {}
+        if smufl_val:
+            od_attrs["smufl"] = smufl_val
+        od_el = ET.SubElement(dt, "other-direction", od_attrs)
+        if txt:
+            od_el.text = txt
     else:
         measure_el.remove(dir_el)
         return
@@ -1219,11 +1757,87 @@ def _append_harmony_el(
         ET.SubElement(dg_el, "degree-alter").text = str(int(dg.get("alter") or 0))
         ET.SubElement(dg_el, "degree-type").text = str(dg.get("type") or "add")
 
+    # MusicXML 4.0 <frame> guitar/ukulele chord fret diagram (Band mode / chord charts)
+    frame_cfg = chord_spec.get("frame") if isinstance(chord_spec, dict) else parsed.get("frame")
+    if isinstance(frame_cfg, dict):
+        f_strings = int(frame_cfg.get("frame_strings") or frame_cfg.get("strings") or 6)
+        f_frets = int(frame_cfg.get("frame_frets") or frame_cfg.get("frets") or 4)
+        f_notes = frame_cfg.get("frame_notes") or frame_cfg.get("notes") or []
+        if f_strings >= 1 and f_frets >= 1 and isinstance(f_notes, list) and f_notes:
+            fr_el = ET.SubElement(h_el, "frame")
+            ET.SubElement(fr_el, "frame-strings").text = str(f_strings)
+            ET.SubElement(fr_el, "frame-frets").text = str(f_frets)
+            ff_val = frame_cfg.get("first_fret")
+            if ff_val is not None and int(ff_val) >= 1:
+                ff_attrs: dict[str, str] = {}
+                if frame_cfg.get("first_fret_text"):
+                    ff_attrs["text"] = str(frame_cfg["first_fret_text"])
+                if str(frame_cfg.get("first_fret_location") or "").strip().lower() in ("left", "right"):
+                    ff_attrs["location"] = str(frame_cfg["first_fret_location"]).strip().lower()
+                ET.SubElement(fr_el, "first-fret", ff_attrs).text = str(int(ff_val))
+            for fn in f_notes:
+                if not isinstance(fn, dict):
+                    continue
+                if fn.get("string") is None or fn.get("fret") is None:
+                    continue
+                fn_el = ET.SubElement(fr_el, "frame-note")
+                ET.SubElement(fn_el, "string").text = str(int(fn["string"]))
+                ET.SubElement(fn_el, "fret").text = str(int(fn["fret"]))
+                if fn.get("fingering") is not None:
+                    ET.SubElement(fn_el, "fingering").text = str(fn["fingering"])
+                br = str(fn.get("barre") or "").strip().lower()
+                if br in ("start", "stop"):
+                    ET.SubElement(fn_el, "barre", {"type": br})
+
     if offset_div is not None and int(offset_div) > 0:
         ET.SubElement(h_el, "offset").text = str(int(offset_div))
 
     if n_staves > 1:
         ET.SubElement(h_el, "staff").text = str(max(1, min(n_staves, int(staff_num))))
+
+
+def _append_figured_bass_el(measure_el: ET.Element, fb_cfg: Any, *, divisions: int = 1) -> None:
+    """Emit DTD-compliant MusicXML 4.0 <figured-bass> element."""
+    if not fb_cfg:
+        return
+    if isinstance(fb_cfg, (str, int)):
+        fb_cfg = {"figures": [{"figure_number": str(fb_cfg)}]}
+    if not isinstance(fb_cfg, dict):
+        return
+    figs = fb_cfg.get("figures")
+    if not isinstance(figs, list) or not figs:
+        return
+    fb_attrs: dict[str, str] = {}
+    if fb_cfg.get("parentheses"):
+        fb_attrs["parentheses"] = "yes"
+    fb_el = ET.SubElement(measure_el, "figured-bass", fb_attrs)
+    emitted = 0
+    for fg in figs:
+        if isinstance(fg, (str, int)):
+            fg = {"figure_number": str(fg)}
+        if not isinstance(fg, dict):
+            continue
+        fg_el = ET.SubElement(fb_el, "figure")
+        pref = _normalize_accidental(fg.get("prefix"), contemporary=True)
+        if pref:
+            ET.SubElement(fg_el, "prefix").text = pref
+        if fg.get("figure_number") is not None and str(fg["figure_number"]).strip():
+            ET.SubElement(fg_el, "figure-number").text = str(fg["figure_number"]).strip()
+        suf = str(fg.get("suffix") or "").strip().lower()
+        if suf in ("slash", "back-slash", "vertical", "sharp", "flat", "natural", "double-sharp", "flat-flat"):
+            ET.SubElement(fg_el, "suffix").text = suf
+        ext = fg.get("extend")
+        if ext is True:
+            ET.SubElement(fg_el, "extend")
+        elif isinstance(ext, str) and ext.strip().lower() in ("start", "stop", "continue"):
+            ET.SubElement(fg_el, "extend", {"type": ext.strip().lower()})
+        emitted += 1
+    if emitted == 0:
+        measure_el.remove(fb_el)
+        return
+    if fb_cfg.get("duration_quarters") is not None:
+        dq = Fraction(str(fb_cfg["duration_quarters"])).limit_denominator(64)
+        ET.SubElement(fb_el, "duration").text = str(max(1, int(round(float(dq * divisions)))))
 
 
 def _append_direction(
@@ -1238,11 +1852,12 @@ def _append_direction(
     measure_num: int = 0,
     part_id: str = "",
     term_log: list[dict[str, Any]] | None = None,
+    contemporary_extension: bool = False,
 ) -> None:
     if not isinstance(d, dict):
         return
     d_norm = _normalize_direction_dict(d)
-    if normalize_playback_terms:
+    if normalize_playback_terms and not d.get("skip_normalize"):
         from app.music_techniques import normalize_band_direction, normalize_direction_for_playback
 
         dirs_out, logs = normalize_direction_for_playback(
@@ -1256,17 +1871,39 @@ def _append_direction(
             term_log.extend(logs)
         for item in dirs_out:
             item_b = normalize_band_direction(item)
-            _emit_single_direction(measure_el, item_b, n_staves, default_staff=default_staff)
+            _emit_single_direction(
+                measure_el,
+                item_b,
+                n_staves,
+                default_staff=default_staff,
+                contemporary_extension=contemporary_extension,
+            )
     else:
-        _emit_single_direction(measure_el, d_norm, n_staves, default_staff=default_staff)
+        _emit_single_direction(
+            measure_el,
+            d_norm,
+            n_staves,
+            default_staff=default_staff,
+            contemporary_extension=contemporary_extension,
+        )
 
 
 def _append_clef_el(attr_el: ET.Element, clef_code: str | dict[str, Any], staff_num: int | None) -> None:
     sign, line, oct_chg = parse_clef_code(clef_code)
-    c_attrs = {"number": str(staff_num)} if staff_num is not None else {}
+    c_attrs: dict[str, str] = {"number": str(staff_num)} if staff_num is not None else {}
+    if isinstance(clef_code, dict):
+        sz = str(clef_code.get("size") or "").strip().lower()
+        if sz in ("full", "cue", "grace-cue", "large"):
+            c_attrs["size"] = sz
+        if clef_code.get("after_barline") or clef_code.get("after-barline"):
+            c_attrs["after-barline"] = "yes"
+        if clef_code.get("additional"):
+            c_attrs["additional"] = "yes"
     cl_el = ET.SubElement(attr_el, "clef", c_attrs)
     ET.SubElement(cl_el, "sign").text = sign
-    if sign != "percussion":
+    if sign in ("none", "jianpu"):
+        pass
+    elif sign != "percussion":
         ET.SubElement(cl_el, "line").text = str(line)
     else:
         ET.SubElement(cl_el, "line").text = "2"
@@ -1304,6 +1941,15 @@ def _spanner_descriptor(raw_d: Any, fallback_staff: int) -> tuple[str, str, int,
             return ("dashes", "start", st_num, txt or "*")
         if dt == "stop":
             return ("dashes", "stop", st_num, "*")
+    elif dtype == "bracket":
+        bt = str(nd.get("bracket_type") or nd.get("val") or "").strip().lower()
+        b_num = int(nd.get("number") or 1)
+        b_kind = "bracket" if b_num == 1 else f"bracket#{b_num}"
+        txt = str(nd.get("text") or "").strip().lower()
+        if bt in ("start", "continue"):
+            return (b_kind, "start", st_num, txt or "*")
+        if bt == "stop":
+            return (b_kind, "stop", st_num, "*")
     elif dtype == "pedal":
         pt = str(nd.get("pedal_type") or nd.get("val") or "").strip().lower()
         if bool(nd.get("line", False)):
@@ -1351,6 +1997,8 @@ def _stitch_continuous_spanners(measures: list[dict[str, Any]]) -> None:
                 if key in active_sub and _spanner_keys_compatible(active_sub[key], desc[3]):
                     continue
                 active_sub[key] = desc[3]
+            elif desc and desc[1] == "stop":
+                _pop_active_spanner(active_sub, desc[0], desc[2])
             cleaned_hdrs.append(hd)
         if m_cur.get("header_directions") is not None:
             m_cur["header_directions"] = cleaned_hdrs
@@ -1721,7 +2369,7 @@ def _sanitize_lyrics(measures: list[dict[str, Any]]) -> None:
                     has_parts = isinstance(lc.get("parts"), list) and any(
                         isinstance(pt, dict) and str(pt.get("text") or "").strip() for pt in lc["parts"]
                     )
-                    if lc.get("text") or has_parts or lc.get("extend"):
+                    if lc.get("text") or has_parts or lc.get("extend") or lc.get("laughing") or lc.get("humming"):
                         # Track open hyphenation strictly on text-bearing lyrics (melisma-only continuation keeps it open)
                         if lc.get("text") and not has_parts:
                             if syl == "begin":
@@ -1749,8 +2397,15 @@ def _sanitize_lyrics(measures: list[dict[str, Any]]) -> None:
         _close_dangling_hyph(k)
 
 
-def _append_lyric_el(note_el: ET.Element, lyr: Any, default_idx: int) -> None:
-    """Emit a DTD-compliant MusicXML 4.0 <lyric> element supporting multi-language UTF-8, elision, and melisma <extend/>."""
+def _append_lyric_el(
+    note_el: ET.Element,
+    lyr: Any,
+    default_idx: int,
+    *,
+    contemporary_extension: bool = False,
+) -> None:
+    """Emit a DTD-compliant MusicXML 4.0 <lyric> element supporting multi-language UTF-8, elision, melisma <extend/>,
+    and contemporary <laughing/> / <humming/> / <end-line/> / <end-paragraph/>."""
     if isinstance(lyr, str):
         t = lyr.strip()
         if not t:
@@ -1768,9 +2423,11 @@ def _append_lyric_el(note_el: ET.Element, lyr: Any, default_idx: int) -> None:
     text_s = str(lyr.get("text") or "").strip()
     ext = lyr.get("extend")
     ext_t = str(ext).strip().lower() if isinstance(ext, str) else ("bare" if ext is True else "")
+    is_laughing = contemporary_extension and bool(lyr.get("laughing"))
+    is_humming = contemporary_extension and bool(lyr.get("humming")) and not is_laughing
 
     valid_parts = [pt for pt in (parts or []) if isinstance(pt, dict) and str(pt.get("text") or "").strip()]
-    if not text_s and not valid_parts and not ext_t:
+    if not text_s and not valid_parts and not ext_t and not is_laughing and not is_humming:
         return
 
     l_attrs = {"number": lnum}
@@ -1781,31 +2438,41 @@ def _append_lyric_el(note_el: ET.Element, lyr: Any, default_idx: int) -> None:
         l_attrs["placement"] = l_pl
     l_el = ET.SubElement(note_el, "lyric", l_attrs)
 
-    if valid_parts:
-        for pi, pt in enumerate(valid_parts):
-            if pi > 0:
-                el_el = ET.SubElement(l_el, "elision")
-                el_el.text = str(pt.get("elision_char") or lyr.get("elision_char") or "‿")
-            psyl = str(pt.get("syllabic") or "single").strip().lower()
-            if psyl not in ("single", "begin", "middle", "end"):
-                psyl = "single"
-            ptxt = _clean_lyric_text(str(pt.get("text") or ""), psyl)
-            if ptxt:
-                ET.SubElement(l_el, "syllabic").text = psyl
-                ET.SubElement(l_el, "text").text = ptxt
-    elif text_s:
-        syl = str(lyr.get("syllabic") or "single").strip().lower()
-        if syl not in ("single", "begin", "middle", "end"):
-            syl = "single"
-        cleaned = _clean_lyric_text(text_s, syl)
-        if cleaned:
-            ET.SubElement(l_el, "syllabic").text = syl
-            ET.SubElement(l_el, "text").text = cleaned
+    if is_laughing:
+        ET.SubElement(l_el, "laughing")
+    elif is_humming:
+        ET.SubElement(l_el, "humming")
+    else:
+        if valid_parts:
+            for pi, pt in enumerate(valid_parts):
+                if pi > 0:
+                    el_el = ET.SubElement(l_el, "elision")
+                    el_el.text = str(pt.get("elision_char") or lyr.get("elision_char") or "‿")
+                psyl = str(pt.get("syllabic") or "single").strip().lower()
+                if psyl not in ("single", "begin", "middle", "end"):
+                    psyl = "single"
+                ptxt = _clean_lyric_text(str(pt.get("text") or ""), psyl)
+                if ptxt:
+                    ET.SubElement(l_el, "syllabic").text = psyl
+                    ET.SubElement(l_el, "text").text = ptxt
+        elif text_s:
+            syl = str(lyr.get("syllabic") or "single").strip().lower()
+            if syl not in ("single", "begin", "middle", "end"):
+                syl = "single"
+            cleaned = _clean_lyric_text(text_s, syl)
+            if cleaned:
+                ET.SubElement(l_el, "syllabic").text = syl
+                ET.SubElement(l_el, "text").text = cleaned
 
-    if ext_t in ("start", "continue", "stop"):
-        ET.SubElement(l_el, "extend", {"type": ext_t})
-    elif ext_t == "bare":
-        ET.SubElement(l_el, "extend")
+        if ext_t in ("start", "continue", "stop"):
+            ET.SubElement(l_el, "extend", {"type": ext_t})
+        elif ext_t == "bare":
+            ET.SubElement(l_el, "extend")
+
+    if contemporary_extension and lyr.get("end_line"):
+        ET.SubElement(l_el, "end-line")
+    if contemporary_extension and lyr.get("end_paragraph"):
+        ET.SubElement(l_el, "end-paragraph")
 
 
 def _is_octave_shift_dir(d: Any) -> bool:
@@ -1859,6 +2526,7 @@ def _append_note_el(
     active_play_mute: str | None = None,
     active_inst_id: str | None = None,
     inherited_tremolo_type: str | None = None,
+    contemporary_extension: bool = False,
 ) -> int:
     """Emit a single <note> element and return how many divisions the time cursor advances."""
     from app.music_techniques import normalize_band_note_technique
@@ -1949,9 +2617,25 @@ def _append_note_el(
             step, alter, octave = "C", 0.0, 4
         # Guard: if an agent wrote pitch="E5" + accidental="flat-flat" (omitting bb/# from pitch string),
         # reconcile <alter> from the explicit printed accidental so playback & notation stay consistent.
-        _acc_rec = _normalize_accidental(ev.get("accidental"))
-        if abs(alter) < 1e-6 and _acc_rec in ("sharp", "flat", "flat-flat", "double-sharp"):
-            alter = {"sharp": 1.0, "flat": -1.0, "flat-flat": -2.0, "double-sharp": 2.0}[_acc_rec]
+        _acc_rec = _normalize_accidental(ev.get("accidental"), contemporary=contemporary_extension)
+        if contemporary_extension and ev.get("alter") is not None:
+            try:
+                alter = float(ev["alter"])
+            except (TypeError, ValueError):
+                pass
+        elif abs(alter) < 1e-6 and _acc_rec in (
+            "sharp", "flat", "flat-flat", "double-sharp",
+            "triple-sharp", "triple-flat",
+            "quarter-sharp", "quarter-flat", "three-quarters-sharp", "three-quarters-flat",
+        ):
+            _rec_map = {
+                "sharp": 1.0, "flat": -1.0, "flat-flat": -2.0, "double-sharp": 2.0,
+                "triple-sharp": 3.0, "triple-flat": -3.0,
+                "quarter-sharp": 0.5, "quarter-flat": -0.5,
+                "three-quarters-sharp": 1.5, "three-quarters-flat": -1.5,
+            }
+            if contemporary_extension or _acc_rec in ("sharp", "flat", "flat-flat", "double-sharp"):
+                alter = _rec_map[_acc_rec]
         if octave_shift_offset:
             octave = max(0, min(9, octave + int(octave_shift_offset)))
         p_el = ET.SubElement(note_el, "pitch")
@@ -1977,7 +2661,27 @@ def _append_note_el(
         if not is_chord:
             dur_advance = dur_int
 
-    ties = [str(t).strip().lower() for t in (ev.get("ties") or []) if str(t).strip().lower() in ("start", "stop")]
+    raw_ties_objs: list[tuple[str, str | None]] = []
+    ev_tie_lt = str(ev.get("tie_line_type") or "").strip().lower()
+    if ev_tie_lt not in VALID_LINE_TYPES:
+        ev_tie_lt = ""
+    for t_raw in (ev.get("ties") or []):
+        if isinstance(t_raw, dict):
+            tt = str(t_raw.get("type") or "").strip().lower()
+            tlt = str(t_raw.get("line_type") or t_raw.get("line-type") or ev_tie_lt).strip().lower()
+        else:
+            tt = str(t_raw).strip().lower()
+            tlt = ev_tie_lt
+        if tt in ("let-ring", "let_ring", "lv", "l.v."):
+            tt = "let-ring"
+        if tt:
+            raw_ties_objs.append((tt, tlt if tlt in VALID_LINE_TYPES else None))
+    ties = [tt for tt, _ in raw_ties_objs if tt in ("start", "stop")]
+    visual_ties: list[tuple[str, str | None]] = [
+        (tt, tlt) for tt, tlt in raw_ties_objs if tt in ("start", "stop", "continue", "let-ring")
+    ]
+    if ev.get("let_ring") and not any(tt == "let-ring" for tt, _ in visual_ties) and kind != "rest":
+        visual_ties.append(("let-ring", ev_tie_lt or None))
     for t_type in ties:
         ET.SubElement(note_el, "tie", {"type": t_type})
 
@@ -1989,29 +2693,61 @@ def _append_note_el(
     ET.SubElement(note_el, "voice").text = str(voice_id)
 
     ntype = str(ev.get("type") or "quarter").strip().lower()
-    if ntype not in ("breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th"):
+    _valid_ntypes = (
+        ("maxima", "long", "breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th", "512th", "1024th")
+        if contemporary_extension
+        else ("breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th")
+    )
+    if ntype not in _valid_ntypes:
         ntype = "quarter"
     ET.SubElement(note_el, "type").text = ntype
 
     for _ in range(max(0, min(3, int(ev.get("dots") or 0)))):
         ET.SubElement(note_el, "dot")
 
-    acc = _normalize_accidental(ev.get("accidental"))
+    raw_acc = ev.get("accidental")
+    acc = _normalize_accidental(raw_acc, contemporary=contemporary_extension)
     if acc and kind != "rest" and not is_unpitched_part and not is_drum_kit:
         acc_attrs: dict[str, str] = {}
-        if ev.get("accidental_cautionary"):
+        acc_d = raw_acc if isinstance(raw_acc, dict) else {}
+        if ev.get("accidental_cautionary") or acc_d.get("cautionary"):
             acc_attrs["cautionary"] = "yes"
-        if ev.get("accidental_parentheses"):
+        if ev.get("accidental_parentheses") or acc_d.get("parentheses"):
             acc_attrs["parentheses"] = "yes"
+        if ev.get("accidental_bracket") or acc_d.get("bracket"):
+            acc_attrs["bracket"] = "yes"
+        if contemporary_extension:
+            acc_smufl = str(ev.get("accidental_smufl") or acc_d.get("smufl") or "").strip()
+            if acc_smufl:
+                acc_attrs["smufl"] = acc_smufl
         ET.SubElement(note_el, "accidental", acc_attrs).text = acc
 
+    tups_raw = ev.get("tuplets")
     tup = ev.get("tuplet")
-    if isinstance(tup, dict) and int(tup.get("actual") or 0) > 0 and int(tup.get("normal") or 0) > 0:
+    active_tups: list[dict[str, Any]] = []
+    if isinstance(tups_raw, list) and tups_raw:
+        active_tups = [t for t in tups_raw if isinstance(t, dict)]
+    elif isinstance(tup, dict):
+        active_tups = [tup]
+    valid_ratio_tups = [
+        t for t in active_tups
+        if int(t.get("actual") or 0) > 0 and int(t.get("normal") or 0) > 0
+    ]
+    if valid_ratio_tups:
+        comb_ratio = Fraction(1, 1)
+        for td in valid_ratio_tups:
+            comb_ratio *= Fraction(int(td["actual"]), int(td["normal"]))
         tm = ET.SubElement(note_el, "time-modification")
-        ET.SubElement(tm, "actual-notes").text = str(int(tup["actual"]))
-        ET.SubElement(tm, "normal-notes").text = str(int(tup["normal"]))
-        if tup.get("normal_type"):
-            ET.SubElement(tm, "normal-type").text = str(tup["normal_type"])
+        ET.SubElement(tm, "actual-notes").text = str(comb_ratio.numerator)
+        ET.SubElement(tm, "normal-notes").text = str(comb_ratio.denominator)
+        nt_emit = ev.get("tuplet_normal_type") or (valid_ratio_tups[0].get("normal_type") if len(valid_ratio_tups) == 1 else None)
+        if nt_emit:
+            ET.SubElement(tm, "normal-type").text = str(nt_emit)
+        nd_emit = ev.get("tuplet_normal_dots")
+        if nd_emit is None and len(valid_ratio_tups) == 1:
+            nd_emit = valid_ratio_tups[0].get("normal_dots")
+        for _ in range(max(0, min(3, int(nd_emit or 0)))):
+            ET.SubElement(tm, "normal-dot")
     elif trem_type in ("start", "stop") and not is_grace and kind != "rest":
         tm = ET.SubElement(note_el, "time-modification")
         ET.SubElement(tm, "actual-notes").text = "2"
@@ -2029,24 +2765,61 @@ def _append_note_el(
             nh_shape = str(op["value"])
         elif op.get("kind") == "harmonic" and op.get("notehead") and not nh_shape:
             nh_shape = str(op["notehead"])
+    nh_smufl = ""
+    if contemporary_extension:
+        raw_nh = ev.get("notehead")
+        nh_smufl = str(ev.get("notehead_smufl") or (raw_nh.get("smufl") if isinstance(raw_nh, dict) else "") or "").strip()
+        if nh_smufl and not nh_shape:
+            nh_shape = "other"
     if nh_shape and kind != "rest":
         nh_attrs: dict[str, str] = {}
         if nh_filled is not None:
             nh_attrs["filled"] = "yes" if nh_filled else "no"
         if nh_parens is not None:
             nh_attrs["parentheses"] = "yes" if nh_parens else "no"
+        if nh_smufl:
+            nh_attrs["smufl"] = nh_smufl
         if nh_shape != "normal" or nh_attrs:
             ET.SubElement(note_el, "notehead", nh_attrs).text = nh_shape
+
+    if contemporary_extension and kind != "rest" and ev.get("notehead_text"):
+        nht_raw = ev["notehead_text"]
+        nht_el = ET.SubElement(note_el, "notehead-text")
+        if isinstance(nht_raw, dict):
+            if nht_raw.get("display_text"):
+                ET.SubElement(nht_el, "display-text").text = str(nht_raw["display_text"])
+            if nht_raw.get("accidental_text"):
+                ET.SubElement(nht_el, "accidental-text").text = str(nht_raw["accidental_text"])
+        else:
+            ET.SubElement(nht_el, "display-text").text = str(nht_raw)
 
     if n_staves > 1:
         ET.SubElement(note_el, "staff").text = str(staff_num)
 
     beams = ev.get("beams")
+    raw_beam_fan = ev.get("beam_fan") if contemporary_extension else None
+    _FAN_MAP = {"accel": "accel", "accelerate": "accel", "rit": "rit", "ritardando": "rit", "decel": "rit", "none": "none"}
     if isinstance(beams, dict) and not is_chord and kind != "rest":
         for b_num, b_val in sorted(beams.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 99):
-            bv = str(b_val).strip().lower()
+            b_fan: str | None = None
+            if isinstance(b_val, dict):
+                bv = str(b_val.get("value") or b_val.get("type") or "").strip().lower()
+                if contemporary_extension and b_val.get("fan"):
+                    b_fan = _FAN_MAP.get(str(b_val["fan"]).strip().lower())
+            else:
+                bv = str(b_val).strip().lower()
+            if contemporary_extension and b_fan is None and raw_beam_fan is not None and bv in ("begin", "continue"):
+                if isinstance(raw_beam_fan, dict):
+                    fv = raw_beam_fan.get(str(b_num)) or raw_beam_fan.get(int(b_num) if str(b_num).isdigit() else b_num)
+                    if fv:
+                        b_fan = _FAN_MAP.get(str(fv).strip().lower())
+                elif bv == "begin":
+                    b_fan = _FAN_MAP.get(str(raw_beam_fan).strip().lower())
             if bv in ("begin", "continue", "end", "forward hook", "backward hook"):
-                ET.SubElement(note_el, "beam", {"number": str(b_num)}).text = bv
+                b_attrs: dict[str, str] = {"number": str(b_num)}
+                if b_fan:
+                    b_attrs["fan"] = b_fan
+                ET.SubElement(note_el, "beam", b_attrs).text = bv
 
     # Notations block
     slurs: list[dict[str, Any]] = []
@@ -2055,7 +2828,19 @@ def _append_note_el(
             slurs.append(_sl)
         elif isinstance(_sl, str) and _sl.strip().lower() in ("start", "stop", "continue"):
             slurs.append({"type": _sl.strip().lower(), "number": 1})
-    arts = [str(a).strip().lower() for a in (ev.get("articulations") or []) if str(a).strip().lower() in VALID_ARTICULATIONS]
+
+    arts: list[Any] = []
+    for a_raw in (ev.get("articulations") or []):
+        if isinstance(a_raw, dict):
+            at = str(a_raw.get("type") or "").strip().lower()
+            if at in VALID_ARTICULATIONS or (contemporary_extension and at == "other-articulation"):
+                arts.append(a_raw)
+        else:
+            al = str(a_raw).strip().lower()
+            if al in VALID_ARTICULATIONS:
+                arts.append(al)
+
+    allowed_techs = (VALID_TECHNICAL | CONTEMPORARY_EXTRA_TECHNICAL) if contemporary_extension else VALID_TECHNICAL
     techs: list[Any] = [t for t in (ev.get("technical") or [])]
     # Direct TAB string & fret fields on event
     if ev.get("string") is not None and not any(isinstance(t, dict) and t.get("type") == "string" for t in techs):
@@ -2064,18 +2849,27 @@ def _append_note_el(
         techs.append({"type": "fret", "text": str(int(ev["fret"]))})
     # Also accept technical items accidentally put into articulations by VLM
     for a in (ev.get("articulations") or []):
-        al = str(a).strip().lower()
-        if al in VALID_TECHNICAL and al not in techs:
-            techs.append(al)
+        if isinstance(a, str):
+            al = a.strip().lower()
+            if al in allowed_techs and al not in techs:
+                techs.append(al)
 
-    _VALID_ORNS = ("trill-mark", "turn", "delayed-turn", "inverted-turn", "mordent", "inverted-mordent", "schleifer")
-    orns: list[str] = []
+    allowed_orns = (VALID_ORNAMENTS | CONTEMPORARY_EXTRA_ORNAMENTS) if contemporary_extension else VALID_ORNAMENTS
+    orns: list[Any] = []
     for _o_raw in list(ev.get("ornaments") or []) + list(ev.get("articulations") or []):
-        _ol = str(_o_raw).strip().lower()
-        if _ol == "trill":
-            _ol = "trill-mark"
-        if _ol in _VALID_ORNS and _ol not in orns:
-            orns.append(_ol)
+        if isinstance(_o_raw, dict):
+            _ot = str(_o_raw.get("type") or "").strip().lower()
+            if _ot == "trill":
+                _ot = "trill-mark"
+            if _ot in allowed_orns:
+                orns.append(dict(_o_raw, type=_ot))
+        else:
+            _ol = str(_o_raw).strip().lower()
+            if _ol == "trill":
+                _ol = "trill-mark"
+            if _ol in allowed_orns and _ol not in orns:
+                orns.append(_ol)
+    orn_acc = _normalize_accidental(ev.get("ornament_accidental"), contemporary=contemporary_extension)
     trill = ev.get("trill")
     if trill is True:
         trill = "single"
@@ -2086,10 +2880,19 @@ def _append_note_el(
     fermata = ev.get("fermata")
     if not fermata:
         for _src_k in ("articulations", "ornaments"):
-            if any(str(x).strip().lower() == "fermata" for x in (ev.get(_src_k) or [])):
+            if any(isinstance(x, str) and x.strip().lower() == "fermata" for x in (ev.get(_src_k) or [])):
                 fermata = True
                 break
     arpeggiate = ev.get("arpeggiate")
+    non_arpeggiate = ev.get("non_arpeggiate")
+    raw_acc_marks = ev.get("accidental_mark")
+    acc_marks: list[Any] = []
+    if raw_acc_marks:
+        acc_marks = raw_acc_marks if isinstance(raw_acc_marks, list) else [raw_acc_marks]
+    other_notations: list[Any] = []
+    if contemporary_extension and ev.get("other_notation"):
+        raw_on = ev["other_notation"]
+        other_notations = raw_on if isinstance(raw_on, list) else [raw_on]
     ev_play_mute = str(ev.get("play_mute") or active_play_mute or "").strip().lower()
 
     for op in extra_band_ops:
@@ -2114,32 +2917,85 @@ def _append_note_el(
         elif ok == "play_mute" and op.get("value"):
             ev_play_mute = str(op["value"])
 
-    tup_action = tup.get("action") if isinstance(tup, dict) else None
-    has_tup_not = tup_action in ("start", "stop")
+    tup_notations = [
+        (t_idx, td)
+        for t_idx, td in enumerate(active_tups, start=1)
+        if str(td.get("action") or "").strip().lower() in ("start", "stop")
+    ]
+    has_tup_not = bool(tup_notations)
+    is_nested_tup = len(active_tups) > 1
 
-    if any((ties, slurs, has_tup_not, gliss, slide_val, trill, emit_tremolo, wavy_val, orns, techs, arts, fermata, arpeggiate)):
+    note_dyns: list[str] = []
+    if contemporary_extension and ev.get("dynamics"):
+        raw_nd = ev["dynamics"]
+        for d_it in (raw_nd if isinstance(raw_nd, list) else [raw_nd]):
+            ds = str(d_it).strip().lower()
+            if ds:
+                note_dyns.append(ds)
+
+    if any((
+        visual_ties, slurs, has_tup_not, gliss, slide_val, trill, emit_tremolo,
+        wavy_val, orns, orn_acc, techs, arts, note_dyns, fermata, arpeggiate,
+        non_arpeggiate, acc_marks, other_notations,
+    )):
         not_el = ET.SubElement(note_el, "notations")
-        for t_type in ties:
-            ET.SubElement(not_el, "tied", {"type": t_type})
+        for t_type, t_lt in visual_ties:
+            t_attrs = {"type": t_type}
+            if t_lt in VALID_LINE_TYPES:
+                t_attrs["line-type"] = t_lt
+            ET.SubElement(not_el, "tied", t_attrs)
         for sl in slurs:
             sl_attrs = {"type": str(sl["type"]), "number": str(sl.get("number", 1))}
             if not single_voice_on_staff and sl["type"] == "start" and sl.get("placement") in ("above", "below"):
                 sl_attrs["placement"] = str(sl["placement"])
+            sl_lt = str(sl.get("line_type") or sl.get("line-type") or "").strip().lower()
+            if sl_lt in VALID_LINE_TYPES:
+                sl_attrs["line-type"] = sl_lt
             ET.SubElement(not_el, "slur", sl_attrs)
-        if has_tup_not:
-            ta: dict[str, str] = {"type": str(tup_action), "number": str(tup.get("number", 1))}
-            if tup_action == "start":
-                ta["bracket"] = "yes" if tup.get("bracket", True) else "no"
-                if tup.get("placement") in ("above", "below"):
-                    ta["placement"] = str(tup["placement"])
-                if tup.get("show_number") in ("actual", "both", "none"):
-                    ta["show-number"] = str(tup["show_number"])
-            ET.SubElement(not_el, "tuplet", ta)
-        if gliss in ("start", "stop"):
+        for t_idx, td in tup_notations:
+            t_act = str(td["action"]).strip().lower()
+            ta: dict[str, str] = {"type": t_act, "number": str(td.get("number", t_idx))}
+            if t_act == "start":
+                ta["bracket"] = "yes" if td.get("bracket", True) else "no"
+                if td.get("placement") in ("above", "below"):
+                    ta["placement"] = str(td["placement"])
+                if td.get("show_number") in ("actual", "both", "none"):
+                    ta["show-number"] = str(td["show_number"])
+            t_el = ET.SubElement(not_el, "tuplet", ta)
+            if t_act == "start" and (is_nested_tup or td.get("show_actual")) and int(td.get("actual") or 0) > 0 and int(td.get("normal") or 0) > 0:
+                ta_el = ET.SubElement(t_el, "tuplet-actual")
+                ET.SubElement(ta_el, "tuplet-number").text = str(int(td["actual"]))
+                if td.get("actual_type") or td.get("normal_type"):
+                    ET.SubElement(ta_el, "tuplet-type").text = str(td.get("actual_type") or td["normal_type"])
+                tn_el = ET.SubElement(t_el, "tuplet-normal")
+                ET.SubElement(tn_el, "tuplet-number").text = str(int(td["normal"]))
+                if td.get("normal_type"):
+                    ET.SubElement(tn_el, "tuplet-type").text = str(td["normal_type"])
+        if isinstance(gliss, dict) and contemporary_extension:
+            gt = str(gliss.get("type") or "").strip().lower()
+            if gt in ("start", "stop"):
+                gl_lt = str(gliss.get("line_type") or gliss.get("line-type") or "wavy").strip().lower()
+                if gl_lt not in ("solid", "dashed", "dotted", "wavy"):
+                    gl_lt = "wavy"
+                gl_attrs = {"type": gt, "line-type": gl_lt, "number": str(gliss.get("number", 1))}
+                gl_el = ET.SubElement(not_el, "glissando", gl_attrs)
+                if gliss.get("text"):
+                    gl_el.text = str(gliss["text"])
+        elif gliss in ("start", "stop"):
             ET.SubElement(not_el, "glissando", {"type": str(gliss), "line-type": "wavy"})
-        if slide_val in ("start", "stop"):
+        if isinstance(slide_val, dict) and contemporary_extension:
+            st_s = str(slide_val.get("type") or "").strip().lower()
+            if st_s in ("start", "stop"):
+                sl_lt = str(slide_val.get("line_type") or slide_val.get("line-type") or "solid").strip().lower()
+                if sl_lt not in ("solid", "dashed", "dotted", "wavy"):
+                    sl_lt = "solid"
+                sl_attrs_s = {"type": st_s, "line-type": sl_lt, "number": str(slide_val.get("number", 1))}
+                sl_el_s = ET.SubElement(not_el, "slide", sl_attrs_s)
+                if slide_val.get("text"):
+                    sl_el_s.text = str(slide_val["text"])
+        elif slide_val in ("start", "stop"):
             ET.SubElement(not_el, "slide", {"type": str(slide_val), "line-type": "solid"})
-        if trill or emit_tremolo or wavy_val or orns:
+        if trill or emit_tremolo or wavy_val or orns or orn_acc:
             orn_el = ET.SubElement(not_el, "ornaments")
             if trill == "start":
                 ET.SubElement(orn_el, "trill-mark")
@@ -2151,15 +3007,41 @@ def _append_note_el(
             if wavy_val in ("start", "stop", "continue"):
                 ET.SubElement(orn_el, "wavy-line", {"type": str(wavy_val), "number": str(ev.get("wavy_number", 2))})
             if emit_tremolo:
-                tr_el = ET.SubElement(orn_el, "tremolo", {"type": trem_type})
+                tr_attrs: dict[str, str] = {"type": trem_type}
+                if contemporary_extension:
+                    raw_trem = ev.get("tremolo")
+                    tr_smufl = str(
+                        ev.get("tremolo_smufl")
+                        or (raw_trem.get("smufl") if isinstance(raw_trem, dict) else "")
+                        or ""
+                    ).strip()
+                    if tr_smufl:
+                        tr_attrs["smufl"] = tr_smufl
+                tr_el = ET.SubElement(orn_el, "tremolo", tr_attrs)
                 if trem_marks is not None and (trem_marks > 0 or trem_type != "unmeasured"):
                     tr_el.text = str(trem_marks)
             for o in orns:
-                on = str(o).strip().lower()
-                if on == "trill-mark" and trill in ("start", "single"):
-                    continue
-                if on in ("trill-mark", "turn", "delayed-turn", "inverted-turn", "mordent", "inverted-mordent", "schleifer"):
-                    ET.SubElement(orn_el, on)
+                if isinstance(o, dict):
+                    on = str(o.get("type") or "").strip().lower()
+                    if on == "other-ornament" and contemporary_extension:
+                        oo_attrs: dict[str, str] = {}
+                        if o.get("smufl"):
+                            oo_attrs["smufl"] = str(o["smufl"]).strip()
+                        oo_el = ET.SubElement(orn_el, "other-ornament", oo_attrs)
+                        if o.get("text"):
+                            oo_el.text = str(o["text"])
+                    elif on in allowed_orns:
+                        if on == "trill-mark" and trill in ("start", "single"):
+                            continue
+                        ET.SubElement(orn_el, on)
+                else:
+                    on = str(o).strip().lower()
+                    if on == "trill-mark" and trill in ("start", "single"):
+                        continue
+                    if on in allowed_orns and on != "other-ornament":
+                        ET.SubElement(orn_el, on)
+            if orn_acc:
+                ET.SubElement(orn_el, "accidental-mark").text = orn_acc
         if techs:
             tech_el = ET.SubElement(not_el, "technical")
             for t in techs:
@@ -2186,21 +3068,113 @@ def _append_note_el(
                         ht = str(t.get("harmonic_type") or "").strip().lower()
                         if ht in ("natural", "artificial"):
                             ET.SubElement(h_el, ht)
-                    elif tk in VALID_TECHNICAL:
+                        hp_raw = str(t.get("harmonic_pitch") or t.get("pitch_type") or "").strip().lower()
+                        hp_map = {
+                            "base": "base-pitch", "base-pitch": "base-pitch",
+                            "touching": "touching-pitch", "touching-pitch": "touching-pitch",
+                            "sounding": "sounding-pitch", "sounding-pitch": "sounding-pitch",
+                        }
+                        if hp_raw in hp_map:
+                            ET.SubElement(h_el, hp_map[hp_raw])
+                    elif contemporary_extension and tk == "barre":
+                        br_t = str(t.get("action") or t.get("barre_type") or "start").strip().lower()
+                        if br_t in ("start", "stop"):
+                            ET.SubElement(tech_el, "barre", {"type": br_t})
+                    elif contemporary_extension and tk == "harmon-mute":
+                        hm_el = ET.SubElement(tech_el, "harmon-mute")
+                        hc_v = str(t.get("harmon_closed") or t.get("closed") or "yes").strip().lower()
+                        if hc_v not in ("yes", "no", "half"):
+                            hc_v = "yes"
+                        hc_attrs: dict[str, str] = {}
+                        if str(t.get("location") or "").strip().lower() in ("right", "bottom", "left", "top"):
+                            hc_attrs["location"] = str(t["location"]).strip().lower()
+                        ET.SubElement(hm_el, "harmon-closed", hc_attrs).text = hc_v
+                    elif contemporary_extension and tk == "hole":
+                        ho_el = ET.SubElement(tech_el, "hole")
+                        if t.get("hole_type"):
+                            ET.SubElement(ho_el, "hole-type").text = str(t["hole_type"])
+                        hc_v = str(t.get("hole_closed") or t.get("closed") or "yes").strip().lower()
+                        if hc_v not in ("yes", "no", "half"):
+                            hc_v = "yes"
+                        hc_attrs = {}
+                        if str(t.get("location") or "").strip().lower() in ("right", "bottom", "left", "top"):
+                            hc_attrs["location"] = str(t["location"]).strip().lower()
+                        ET.SubElement(ho_el, "hole-closed", hc_attrs).text = hc_v
+                        if t.get("hole_shape"):
+                            ET.SubElement(ho_el, "hole-shape").text = str(t["hole_shape"])
+                    elif contemporary_extension and tk == "arrow":
+                        ar_el = ET.SubElement(tech_el, "arrow")
+                        if t.get("circular_arrow"):
+                            ca = str(t["circular_arrow"]).strip().lower()
+                            if ca in ("clockwise", "anticlockwise"):
+                                ET.SubElement(ar_el, "circular-arrow").text = ca
+                        else:
+                            ad = str(t.get("arrow_direction") or t.get("direction") or "up").strip().lower()
+                            ET.SubElement(ar_el, "arrow-direction").text = ad
+                            if t.get("arrow_style") or t.get("style"):
+                                ET.SubElement(ar_el, "arrow-style").text = str(t.get("arrow_style") or t.get("style")).strip().lower()
+                            if t.get("arrowhead"):
+                                ET.SubElement(ar_el, "arrowhead")
+                    elif contemporary_extension and tk == "other-technical":
+                        ot_attrs: dict[str, str] = {}
+                        if t.get("smufl"):
+                            ot_attrs["smufl"] = str(t["smufl"]).strip()
+                        ot_el = ET.SubElement(tech_el, "other-technical", ot_attrs)
+                        if t.get("text") is not None:
+                            ot_el.text = str(t["text"])
+                    elif tk in allowed_techs and tk != "other-technical":
                         el = ET.SubElement(tech_el, tk)
                         if t.get("text") is not None:
                             el.text = str(t["text"])
                 else:
                     tk = str(t).strip().lower()
-                    if tk in VALID_TECHNICAL:
+                    if tk in allowed_techs and tk not in ("other-technical", "harmon-mute", "hole", "arrow", "barre"):
                         ET.SubElement(tech_el, tk)
         if arts:
             art_el = ET.SubElement(not_el, "articulations")
-            for a_name in arts:
-                ET.SubElement(art_el, a_name)
+            for a_item in arts:
+                if isinstance(a_item, dict):
+                    at = str(a_item.get("type") or "").strip().lower()
+                    if at == "other-articulation" and contemporary_extension:
+                        oa_attrs: dict[str, str] = {}
+                        if a_item.get("smufl"):
+                            oa_attrs["smufl"] = str(a_item["smufl"]).strip()
+                        oa_el = ET.SubElement(art_el, "other-articulation", oa_attrs)
+                        if a_item.get("text"):
+                            oa_el.text = str(a_item["text"])
+                    elif at in ("breath-mark", "caesura") and contemporary_extension:
+                        el = ET.SubElement(art_el, at)
+                        if a_item.get("value") or a_item.get("text"):
+                            el.text = str(a_item.get("value") or a_item.get("text")).strip().lower()
+                    elif at in VALID_ARTICULATIONS:
+                        ET.SubElement(art_el, at)
+                else:
+                    ET.SubElement(art_el, str(a_item))
+        if note_dyns:
+            nd_el = ET.SubElement(not_el, "dynamics")
+            for dv in note_dyns:
+                if dv in VALID_DYNAMICS:
+                    ET.SubElement(nd_el, dv)
+                else:
+                    ET.SubElement(nd_el, "other-dynamics").text = dv
         if fermata:
-            f_shape = str(fermata).strip().lower()
-            f_el = ET.SubElement(not_el, "fermata", {"type": "upright"})
+            f_type = "upright"
+            f_shape = ""
+            if isinstance(fermata, dict):
+                ft = str(fermata.get("type") or "upright").strip().lower()
+                if ft in ("upright", "inverted"):
+                    f_type = ft
+                f_shape = str(fermata.get("shape") or fermata.get("value") or "").strip().lower()
+            elif isinstance(fermata, str):
+                fs_low = fermata.strip().lower()
+                if fs_low == "inverted":
+                    f_type = "inverted"
+                elif fs_low.startswith("inverted-"):
+                    f_type = "inverted"
+                    f_shape = fs_low[len("inverted-"):]
+                else:
+                    f_shape = fs_low
+            f_el = ET.SubElement(not_el, "fermata", {"type": f_type})
             if f_shape in VALID_FERMATA_SHAPES:
                 f_el.text = f_shape
         if arpeggiate:
@@ -2208,15 +3182,84 @@ def _append_note_el(
             if isinstance(arpeggiate, str) and arpeggiate.strip().lower() in ("up", "down"):
                 arp_attrs["direction"] = arpeggiate.strip().lower()
             ET.SubElement(not_el, "arpeggiate", arp_attrs)
+        if non_arpeggiate:
+            na_type = ""
+            na_attrs: dict[str, str] = {}
+            if isinstance(non_arpeggiate, dict):
+                na_type = str(non_arpeggiate.get("type") or "top").strip().lower()
+                if non_arpeggiate.get("number") is not None:
+                    na_attrs["number"] = str(non_arpeggiate["number"])
+                if non_arpeggiate.get("placement") in ("above", "below"):
+                    na_attrs["placement"] = str(non_arpeggiate["placement"])
+            else:
+                na_type = str(non_arpeggiate).strip().lower()
+            if na_type in ("top", "bottom"):
+                na_attrs["type"] = na_type
+                ET.SubElement(not_el, "non-arpeggiate", na_attrs)
+        for am_raw in acc_marks:
+            am_val = _normalize_accidental(am_raw, contemporary=contemporary_extension)
+            if not am_val:
+                continue
+            am_attrs: dict[str, str] = {}
+            if isinstance(am_raw, dict):
+                if am_raw.get("placement") in ("above", "below"):
+                    am_attrs["placement"] = str(am_raw["placement"])
+                if am_raw.get("parentheses"):
+                    am_attrs["parentheses"] = "yes"
+                if am_raw.get("bracket"):
+                    am_attrs["bracket"] = "yes"
+                if contemporary_extension and am_raw.get("smufl"):
+                    am_attrs["smufl"] = str(am_raw["smufl"]).strip()
+            ET.SubElement(not_el, "accidental-mark", am_attrs).text = am_val
+        if contemporary_extension and other_notations:
+            for on_raw in other_notations:
+                on_attrs: dict[str, str] = {"type": "single"}
+                on_txt = ""
+                if isinstance(on_raw, dict):
+                    ot_t = str(on_raw.get("type") or "single").strip().lower()
+                    if ot_t in ("start", "stop", "single"):
+                        on_attrs["type"] = ot_t
+                    if on_raw.get("number") is not None:
+                        on_attrs["number"] = str(on_raw["number"])
+                    if on_raw.get("smufl"):
+                        on_attrs["smufl"] = str(on_raw["smufl"]).strip()
+                    if on_raw.get("placement") in ("above", "below"):
+                        on_attrs["placement"] = str(on_raw["placement"])
+                    on_txt = str(on_raw.get("text") or "").strip()
+                else:
+                    on_txt = str(on_raw).strip()
+                if on_txt or on_attrs.get("smufl"):
+                    on_el = ET.SubElement(not_el, "other-notation", on_attrs)
+                    if on_txt:
+                        on_el.text = on_txt
 
-    # Lyrics (multi-language UTF-8, syllabic, elision, melisma extend)
+    # Lyrics (multi-language UTF-8, syllabic, elision, melisma extend, contemporary laughing/humming)
     for l_idx, lyr in enumerate(ev.get("lyrics") or [], start=1):
-        _append_lyric_el(note_el, lyr, l_idx)
+        _append_lyric_el(note_el, lyr, l_idx, contemporary_extension=contemporary_extension)
 
-    # MusicXML 4.0 <play><mute> (palm mute, harmon/cup/straight/bucket/plunger/hat/open)
-    if kind != "rest" and ev_play_mute in VALID_PLAY_MUTES:
+    # MusicXML 4.0 <play> (strict DTD order: ipa, mute, semi-pitched, other-play)
+    play_ipa = str(ev.get("play_ipa") or ev.get("ipa") or "").strip() if contemporary_extension else ""
+    play_sp = str(ev.get("semi_pitched") or "").strip().lower() if contemporary_extension else ""
+    if play_sp not in VALID_SEMI_PITCHED:
+        play_sp = ""
+    play_other = ev.get("other_play") if contemporary_extension else None
+    has_play_mute = (kind != "rest" and ev_play_mute in VALID_PLAY_MUTES)
+    if kind != "rest" and any((play_ipa, has_play_mute, play_sp, play_other)):
         pl_el = ET.SubElement(note_el, "play")
-        ET.SubElement(pl_el, "mute").text = ev_play_mute
+        if play_ipa:
+            ET.SubElement(pl_el, "ipa").text = play_ipa
+        if has_play_mute:
+            ET.SubElement(pl_el, "mute").text = ev_play_mute
+        if play_sp:
+            ET.SubElement(pl_el, "semi-pitched").text = play_sp
+        if play_other:
+            if isinstance(play_other, dict):
+                op_t = str(play_other.get("type") or "other").strip()
+                op_v = str(play_other.get("value") or play_other.get("text") or "").strip()
+            else:
+                op_t, op_v = "other", str(play_other).strip()
+            if op_v:
+                ET.SubElement(pl_el, "other-play", {"type": op_t}).text = op_v
 
     return dur_advance
 
@@ -2389,19 +3432,43 @@ def _parse_slash_style_action(sl_val: Any) -> tuple[str | None, str]:
     return "start", "no"
 
 
+def _parse_beat_repeat_action(raw: Any) -> tuple[str | None, int, bool]:
+    """Parse measure-level beat_repeat -> (action 'start'|'stop'|None, slashes 1..2, use_dots)."""
+    if not raw:
+        return None, 1, False
+    if isinstance(raw, bool):
+        return ("start", 1, False) if raw else (None, 1, False)
+    if isinstance(raw, int):
+        return ("start", max(1, min(2, raw)), False) if raw >= 1 else (None, 1, False)
+    if isinstance(raw, dict):
+        act = str(raw.get("type") or raw.get("action") or "start").strip().lower()
+        if act not in ("start", "stop"):
+            return None, 1, False
+        sl = max(1, min(2, int(raw.get("slashes") or 1)))
+        return act, sl, bool(raw.get("use_dots"))
+    s_low = str(raw).strip().lower()
+    if s_low in ("stop", "end", "off", "none"):
+        return "stop", 1, False
+    if s_low in ("2", "double"):
+        return "start", 2, False
+    return "start", 1, False
+
+
 def _append_measure_style_el(
     attr_el: ET.Element,
     m_cfg: dict[str, Any],
     *,
     mr_emit: tuple[str | None, int] | None = None,
     sl_emit: tuple[str | None, str] | None = None,
+    br_emit: tuple[str | None, int, bool] | None = None,
 ) -> None:
-    """Emit DTD-compliant <measure-style> for % / // measure repeats, slash notation, and multi-bar rests."""
+    """Emit DTD-compliant <measure-style> for % / // measure repeats, beat repeats, slash notation, and multi-bar rests."""
     mr_act, mr_slashes = mr_emit if mr_emit is not None else _parse_measure_repeat_action(m_cfg.get("measure_repeat"))
     sl_act, sl_stems = sl_emit if sl_emit is not None else _parse_slash_style_action(m_cfg.get("slash_notation"))
+    br_act, br_slashes, br_dots = br_emit if br_emit is not None else _parse_beat_repeat_action(m_cfg.get("beat_repeat"))
     mrest_val = m_cfg.get("multiple_rest")
     has_mrest = isinstance(mrest_val, int) and mrest_val >= 2
-    if not (mr_act or sl_act or has_mrest):
+    if not (mr_act or sl_act or br_act or has_mrest):
         return
 
     ms_el = ET.SubElement(attr_el, "measure-style")
@@ -2412,6 +3479,14 @@ def _append_measure_style_el(
         ET.SubElement(ms_el, "measure-repeat", {"type": "stop"})
     elif mr_act == "start":
         ET.SubElement(ms_el, "measure-repeat", {"type": "start", "slashes": str(mr_slashes)}).text = str(mr_slashes)
+
+    if br_act == "stop":
+        ET.SubElement(ms_el, "beat-repeat", {"type": "stop"})
+    elif br_act == "start":
+        br_attrs: dict[str, str] = {"type": "start", "slashes": str(br_slashes)}
+        if br_dots:
+            br_attrs["use-dots"] = "yes"
+        ET.SubElement(ms_el, "beat-repeat", br_attrs)
 
     if sl_act == "stop":
         ET.SubElement(ms_el, "slash", {"type": "stop"})
@@ -2566,6 +3641,88 @@ def _prepare_part_spec(
     return measures, n_staves, is_unpitched_part, staff_lines, init_staves
 
 
+def _append_key_el(
+    attr_el: ET.Element,
+    *,
+    fifths: int = 0,
+    cancel: int | None = None,
+    mode: str | None = None,
+    custom_key: list[dict[str, Any]] | None = None,
+    staff_num: int | None = None,
+    contemporary_extension: bool = False,
+) -> None:
+    """Emit DTD-compliant <key>: standard fifths (+ optional <cancel>/<mode>) or contemporary non-traditional key."""
+    k_attrs: dict[str, str] = {"number": str(staff_num)} if staff_num is not None else {}
+    k_el = ET.SubElement(attr_el, "key", k_attrs)
+    if contemporary_extension and isinstance(custom_key, list) and custom_key:
+        emitted = 0
+        for item in custom_key:
+            if not isinstance(item, dict):
+                continue
+            step = str(item.get("step") or item.get("key_step") or "").strip().upper()
+            if step not in ("A", "B", "C", "D", "E", "F", "G"):
+                continue
+            alt_raw = item.get("alter") if item.get("alter") is not None else item.get("key_alter", 0.0)
+            try:
+                alt_f = float(alt_raw)
+            except (TypeError, ValueError):
+                alt_f = 0.0
+            ET.SubElement(k_el, "key-step").text = step
+            ET.SubElement(k_el, "key-alter").text = str(int(alt_f)) if alt_f.is_integer() else str(alt_f)
+            acc_v = _normalize_accidental(item.get("accidental") or item.get("key_accidental"), contemporary=True)
+            if acc_v:
+                ET.SubElement(k_el, "key-accidental").text = acc_v
+            emitted += 1
+        if emitted > 0:
+            return
+    if cancel is not None:
+        ET.SubElement(k_el, "cancel").text = str(int(cancel))
+    ET.SubElement(k_el, "fifths").text = str(int(fifths))
+    if mode and str(mode).strip():
+        ET.SubElement(k_el, "mode").text = str(mode).strip().lower()
+
+
+def _append_time_el(
+    attr_el: ET.Element,
+    ts_spec: dict[str, Any],
+    *,
+    print_object: str | None = None,
+    staff_num: int | None = None,
+    contemporary_extension: bool = False,
+) -> None:
+    """Emit DTD-compliant MusicXML 4.0 <time>: standard, additive ('4+4+3/16'), compound ('2/4+3/8'),
+    <senza-misura/>, plus contemporary <interchangeable> and special symbol attributes."""
+    t_attrs: dict[str, str] = {}
+    if staff_num is not None:
+        t_attrs["number"] = str(staff_num)
+    if print_object in ("yes", "no"):
+        t_attrs["print-object"] = print_object
+    sym = ts_spec.get("symbol")
+    if sym in ("common", "cut"):
+        t_attrs["symbol"] = sym
+    elif contemporary_extension and sym in ("single-number", "note", "dotted-note", "normal"):
+        t_attrs["symbol"] = sym
+    t_el = ET.SubElement(attr_el, "time", t_attrs)
+    if ts_spec.get("senza_misura"):
+        sm_el = ET.SubElement(t_el, "senza-misura")
+        sm_txt = str(ts_spec.get("senza_misura_text") or "").strip()
+        if sm_txt:
+            sm_el.text = sm_txt
+        return
+    for b_str, bt in ts_spec.get("pairs") or [("4", 4)]:
+        ET.SubElement(t_el, "beats").text = str(b_str)
+        ET.SubElement(t_el, "beat-type").text = str(int(bt))
+    inter = ts_spec.get("interchangeable")
+    if contemporary_extension and isinstance(inter, dict) and inter.get("pairs"):
+        ic_el = ET.SubElement(t_el, "interchangeable")
+        rel = str(inter.get("relation") or "").strip().lower()
+        if rel in ("parentheses", "bracket", "equals", "slash", "space", "hyphen"):
+            ET.SubElement(ic_el, "time-relation").text = rel
+        for ib_str, ibt in inter["pairs"]:
+            ET.SubElement(ic_el, "beats").text = str(ib_str)
+            ET.SubElement(ic_el, "beat-type").text = str(int(ibt))
+
+
 def _emit_part_measures(
     part_el: ET.Element,
     spec: dict[str, Any],
@@ -2581,27 +3738,111 @@ def _emit_part_measures(
     term_log: list[dict[str, Any]] | None = None,
     layout_plan: dict[str, Any] | None = None,
     is_first_part: bool = True,
+    contemporary_extension: bool | None = None,
 ) -> tuple[int, list[dict[str, Any]]]:
     """Emit all <measure> elements into `part_el` and return (total_notes, measure_reports)."""
     from app.music_techniques import TempoState
 
     tempo_state = TempoState()
     is_drum_kit = _is_drum_kit_part(spec, measures)
-    active_clef: dict[int, str] = {}
+    eff_contemp = (
+        bool(contemporary_extension)
+        if contemporary_extension is not None
+        else bool(spec.get("contemporary_extension", False) or (spec.get("metadata") or {}).get("contemporary_extension", False))
+    )
+    active_clef: dict[int, str | dict[str, Any]] = {}
     active_fifths: dict[int, int] = {}
     for k in range(1, n_staves + 1):
         st_info = init_staves[k - 1] if k - 1 < len(init_staves) else {}
         default_cl = "perc" if is_unpitched_part else ("F4" if k == 2 and n_staves >= 2 else "G2")
-        active_clef[k] = str(st_info.get("clef") or spec.get("clef") or default_cl)
+        _raw_cl = st_info.get("clef") or spec.get("clef") or default_cl
+        active_clef[k] = _raw_cl if isinstance(_raw_cl, dict) else str(_raw_cl)
         active_fifths[k] = int(st_info.get("key_fifths") if st_info.get("key_fifths") is not None else spec.get("fifths", 0))
 
     active_ts_str: str | None = None
+    active_ts_spec: dict[str, Any] | None = None
     active_bar_q: Fraction = Fraction(4, 1)
     active_beat_type: int = 4
     prev_was_unmeasured: bool = False
     active_mrep_slashes: int = 0
+    active_brep_slashes: int = 0
     active_slash_style: bool = False
     active_oct_shift: dict[int, int] = {k: 0 for k in range(1, n_staves + 1)}
+
+    # Compiler-level safety net (protects ALL modes including direct VLM API):
+    # Auto-close any dangling octave_shift at the end of prev_m whenever the next bar on that staff
+    # is a whole-measure rest (0 pitched notes) OR opens a brand-new mid-bar octave_shift after non-8va notes.
+    _san_open_oct: dict[int, tuple[str, int, int]] = {}  # staff -> (shift_type, size, last_note_m_idx)
+    _san_prev_m: dict[int, dict[str, Any]] = {}
+    for _mi_o, _mc_o in enumerate(measures):
+        if not isinstance(_mc_o, dict):
+            continue
+        _has_notes_st: set[int] = set()
+        _first_act_st: dict[int, str] = {}
+        _notes_bef_st: dict[int, int] = {}
+        _m_oct_evs: list[tuple[int, str, int]] = []
+        for _dk_o in ("header_directions", "directions"):
+            for _d_o in (_mc_o.get(_dk_o) or []):
+                if isinstance(_d_o, dict) and str(_d_o.get("type") or "").lower() in ("octave_shift", "octave-shift"):
+                    _tp_o = str(_d_o.get("shift_type") or "").strip().lower()
+                    if _tp_o in ("down", "up", "stop"):
+                        _st_d = int(_d_o.get("staff") or 1)
+                        _m_oct_evs.append((_st_d, _tp_o, int(_d_o.get("size") or 8)))
+                        _first_act_st.setdefault(_st_d, _tp_o)
+        for _v_o in (_mc_o.get("voices") or []):
+            if not isinstance(_v_o, dict):
+                continue
+            _def_st_o = int(_v_o.get("default_staff") or (2 if int(_v_o.get("voice") or 1) >= 5 else 1))
+            for _e_o in (_v_o.get("events") or []):
+                if not isinstance(_e_o, dict):
+                    continue
+                _ev_st_o = int(_e_o.get("staff") or _def_st_o)
+                for _dk_o in ("directions_before", "directions"):
+                    for _d_o in (_e_o.get(_dk_o) or []):
+                        if isinstance(_d_o, dict) and str(_d_o.get("type") or "").lower() in ("octave_shift", "octave-shift"):
+                            _tp_o = str(_d_o.get("shift_type") or "").strip().lower()
+                            if _tp_o in ("down", "up", "stop"):
+                                _st_d = int(_d_o.get("staff") or _ev_st_o)
+                                _m_oct_evs.append((_st_d, _tp_o, int(_d_o.get("size") or 8)))
+                                _first_act_st.setdefault(_st_d, _tp_o)
+                if str(_e_o.get("kind") or "note").lower() == "note":
+                    _has_notes_st.add(_ev_st_o)
+                    if _ev_st_o not in _first_act_st:
+                        _notes_bef_st[_ev_st_o] = _notes_bef_st.get(_ev_st_o, 0) + 1
+                for _d_o in (_e_o.get("directions_after") or []):
+                    if isinstance(_d_o, dict) and str(_d_o.get("type") or "").lower() in ("octave_shift", "octave-shift"):
+                        _tp_o = str(_d_o.get("shift_type") or "").strip().lower()
+                        if _tp_o in ("down", "up", "stop"):
+                            _st_d = int(_d_o.get("staff") or _ev_st_o)
+                            _m_oct_evs.append((_st_d, _tp_o, int(_d_o.get("size") or 8)))
+                            _first_act_st.setdefault(_st_d, _tp_o)
+        for _st_o, (_open_tp_o, _sz_o, _) in list(_san_open_oct.items()):
+            _first_o = _first_act_st.get(_st_o)
+            _nb_o = _notes_bef_st.get(_st_o, 0)
+            if (_st_o not in _has_notes_st and _first_o != "stop") or (
+                _first_o in ("down", "up") and (_nb_o >= 1 or _first_o != _open_tp_o)
+            ):
+                _pm_o = _san_prev_m.get(_st_o)
+                _stop_d = {"type": "octave_shift", "shift_type": "stop", "size": _sz_o, "staff": _st_o}
+                _injected = False
+                if isinstance(_pm_o, dict):
+                    for _vp_o in (_pm_o.get("voices") or []):
+                        if isinstance(_vp_o, dict) and int(_vp_o.get("default_staff") or (2 if int(_vp_o.get("voice") or 1) >= 5 else 1)) == _st_o and (_vp_o.get("events") or []):
+                            _le_o = _vp_o["events"][-1]
+                            if isinstance(_le_o, dict):
+                                _le_o.setdefault("directions_after", []).append(_stop_d)
+                                _injected = True
+                                break
+                if not _injected:
+                    _mc_o.setdefault("header_directions", []).insert(0, _stop_d)
+                del _san_open_oct[_st_o]
+        for _s_o, _t_o, _sz_o in _m_oct_evs:
+            if _t_o in ("down", "up"):
+                _san_open_oct[_s_o] = (_t_o, _sz_o, _mi_o)
+            elif _t_o == "stop":
+                _san_open_oct.pop(_s_o, None)
+        for _st_h in _has_notes_st:
+            _san_prev_m[_st_h] = _mc_o
     active_play_mute: dict[int, str | None] = {k: None for k in range(1, n_staves + 1)}
     pending_open_mute: dict[int, bool] = {k: False for k in range(1, n_staves + 1)}
     active_inst_ref: list[str | None] = [None]
@@ -2685,39 +3926,72 @@ def _emit_part_measures(
         bar_start_changes = [ac for ac in attr_changes if int(ac.get("at_event_idx") or 0) <= 0]
         mid_bar_changes = [ac for ac in attr_changes if int(ac.get("at_event_idx") or 0) > 0]
 
-        new_ts_str = m_cfg.get("time_sig") or m_cfg.get("time_signature")
-        ts_parsed = parse_time_sig(new_ts_str) if new_ts_str else None
-        norm_ts_str = f"{ts_parsed[0]}/{ts_parsed[1]}" if ts_parsed is not None else None
-        ts_changed = ts_parsed is not None and (m_idx == 0 or norm_ts_str != active_ts_str)
-        if ts_parsed is not None:
+        new_ts_raw = m_cfg.get("time_sig") or m_cfg.get("time_signature")
+        if not new_ts_raw and m_cfg.get("senza_misura"):
+            new_ts_raw = {"senza_misura": m_cfg["senza_misura"]}
+        ts_spec = parse_time_sig_spec(new_ts_raw) if new_ts_raw else None
+        norm_ts_str = ts_spec["canonical_key"] if ts_spec is not None else None
+        is_senza_misura = bool(ts_spec and ts_spec.get("senza_misura"))
+        ts_changed = ts_spec is not None and (m_idx == 0 or norm_ts_str != active_ts_str)
+        if ts_spec is not None:
             active_ts_str = norm_ts_str
-            active_bar_q = ts_parsed[2]
-            active_beat_type = int(ts_parsed[1] or 4)
+            active_ts_spec = ts_spec
+            if not is_senza_misura:
+                active_bar_q = ts_spec["quarters_per_bar"]
+                active_beat_type = int(ts_spec["beat_type"] or 4)
 
         key_changed = False
         new_fifths_val: int | None = None
-        clef_changes_start: dict[int, str] = {}
+        new_key_cancel: int | None = m_cfg.get("key_cancel")
+        new_key_mode: str | None = m_cfg.get("key_mode")
+        new_custom_key: list[dict[str, Any]] | None = (
+            m_cfg.get("custom_key")
+            if isinstance(m_cfg.get("custom_key"), list)
+            else (spec.get("custom_key") if m_idx == 0 and isinstance(spec.get("custom_key"), list) else None)
+        )
+        if eff_contemp and isinstance(m_cfg.get("custom_key"), list) and m_cfg["custom_key"]:
+            key_changed = True
+        clef_changes_start: dict[int, str | dict[str, Any]] = {}
         mid_transpose_cfg: dict[str, Any] | None = None
         for ac in bar_start_changes:
             st_k = max(1, min(n_staves, int(ac.get("staff") or 1)))
-            if ac.get("clef") and str(ac["clef"]) != active_clef.get(st_k):
-                clef_changes_start[st_k] = str(ac["clef"])
-                active_clef[st_k] = str(ac["clef"])
+            if ac.get("clef") and ac["clef"] != active_clef.get(st_k):
+                _ac_cl = ac["clef"] if isinstance(ac["clef"], dict) else str(ac["clef"])
+                clef_changes_start[st_k] = _ac_cl
+                active_clef[st_k] = _ac_cl
             if ac.get("fifths") is not None and int(ac["fifths"]) != active_fifths.get(st_k):
                 key_changed = True
                 new_fifths_val = int(ac["fifths"])
                 active_fifths[st_k] = int(ac["fifths"])
+            if ac.get("cancel") is not None:
+                key_changed = True
+                new_key_cancel = int(ac["cancel"])
+            if ac.get("mode"):
+                new_key_mode = str(ac["mode"])
+            if eff_contemp and isinstance(ac.get("custom_key"), list) and ac["custom_key"]:
+                key_changed = True
+                new_custom_key = ac["custom_key"]
             if isinstance(ac.get("transpose"), dict):
                 mid_transpose_cfg = ac["transpose"]
 
+        # Timed free bars (Contemporary opt-in: e.g. duration_seconds=8 -> "ca. 8\"" + exact playback tempo)
+        dur_sec_val: float | None = None
+        if eff_contemp and m_cfg.get("duration_seconds") is not None:
+            try:
+                _ds = float(m_cfg["duration_seconds"])
+                if _ds > 0:
+                    dur_sec_val = _ds
+            except (TypeError, ValueError):
+                pass
+
         # Compute unmeasured bar length from longest voice (or explicit unmeasured_quarters for all-rest synced bars)
-        unmeasured = bool(m_cfg.get("unmeasured"))
+        unmeasured = bool(m_cfg.get("unmeasured")) or (dur_sec_val is not None and not (ts_spec and not is_senza_misura))
         voice_q_totals: list[Fraction] = []
         for _, _, v in voices_norm:
             vq = sum((event_quarters(e) for e in (v.get("events") or [])), Fraction(0, 1))
             voice_q_totals.append(vq)
         max_vq = max(voice_q_totals) if voice_q_totals else Fraction(0, 1)
-        if unmeasured:
+        if unmeasured or is_senza_misura or (active_ts_spec and active_ts_spec.get("senza_misura")):
             uq_raw = m_cfg.get("unmeasured_quarters")
             if uq_raw is not None:
                 try:
@@ -2729,7 +4003,13 @@ def _emit_part_measures(
             if max_vq <= 0:
                 max_vq = active_bar_q
 
-        restore_ts_after_unmeasured = (not unmeasured) and prev_was_unmeasured and (not ts_changed)
+        restore_ts_after_unmeasured = (
+            (not unmeasured)
+            and (not is_senza_misura)
+            and prev_was_unmeasured
+            and (not ts_changed)
+            and not (active_ts_spec and active_ts_spec.get("senza_misura"))
+        )
         mr_act_raw, mr_sl_raw = _parse_measure_repeat_action(m_cfg.get("measure_repeat"))
         if mr_act_raw == "start":
             if active_mrep_slashes == mr_sl_raw:
@@ -2742,6 +4022,19 @@ def _emit_part_measures(
             active_mrep_slashes = 0
         else:
             mr_emit = (None, 0)
+
+        br_act_raw, br_sl_raw, br_dots_raw = _parse_beat_repeat_action(m_cfg.get("beat_repeat"))
+        if br_act_raw == "start":
+            if active_brep_slashes == br_sl_raw:
+                br_emit: tuple[str | None, int, bool] = (None, 1, False)
+            else:
+                br_emit = ("start", br_sl_raw, br_dots_raw)
+                active_brep_slashes = br_sl_raw
+        elif br_act_raw == "stop" or active_brep_slashes > 0:
+            br_emit = ("stop", 1, False)
+            active_brep_slashes = 0
+        else:
+            br_emit = (None, 1, False)
 
         sl_act_raw, sl_stems_raw = _parse_slash_style_action(m_cfg.get("slash_notation"))
         if sl_act_raw == "start":
@@ -2758,6 +4051,7 @@ def _emit_part_measures(
 
         has_measure_style = bool(
             mr_emit[0]
+            or br_emit[0]
             or sl_emit[0]
             or (isinstance(m_cfg.get("multiple_rest"), int) and m_cfg["multiple_rest"] >= 2)
         )
@@ -2777,13 +4071,68 @@ def _emit_part_measures(
             if m_idx == 0:
                 ET.SubElement(attr_el, "divisions").text = str(divisions)
                 if not is_unpitched_part:
-                    k_el = ET.SubElement(attr_el, "key")
-                    ET.SubElement(k_el, "fifths").text = str(active_fifths.get(1, 0))
-            elif key_changed and new_fifths_val is not None and not is_unpitched_part:
-                k_el = ET.SubElement(attr_el, "key")
-                ET.SubElement(k_el, "fifths").text = str(new_fifths_val)
+                    raw_sk = (m_cfg.get("staff_keys") or spec.get("staff_keys")) if eff_contemp else None
+                    if isinstance(raw_sk, dict) and raw_sk and n_staves > 1:
+                        for sk_k, sk_v in sorted(raw_sk.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 99):
+                            st_num_k = int(sk_k)
+                            if isinstance(sk_v, dict):
+                                _append_key_el(
+                                    attr_el,
+                                    fifths=int(sk_v.get("fifths", active_fifths.get(st_num_k, 0))),
+                                    cancel=sk_v.get("cancel"),
+                                    mode=sk_v.get("mode"),
+                                    custom_key=sk_v.get("custom_key"),
+                                    staff_num=st_num_k,
+                                    contemporary_extension=eff_contemp,
+                                )
+                            elif isinstance(sk_v, list):
+                                _append_key_el(
+                                    attr_el,
+                                    custom_key=sk_v,
+                                    staff_num=st_num_k,
+                                    contemporary_extension=eff_contemp,
+                                )
+                            else:
+                                _append_key_el(
+                                    attr_el,
+                                    fifths=int(sk_v),
+                                    staff_num=st_num_k,
+                                    contemporary_extension=eff_contemp,
+                                )
+                    else:
+                        _append_key_el(
+                            attr_el,
+                            fifths=active_fifths.get(1, 0),
+                            cancel=new_key_cancel,
+                            mode=new_key_mode,
+                            custom_key=new_custom_key,
+                            contemporary_extension=eff_contemp,
+                        )
+            elif key_changed and not is_unpitched_part:
+                _append_key_el(
+                    attr_el,
+                    fifths=(new_fifths_val if new_fifths_val is not None else active_fifths.get(1, 0)),
+                    cancel=new_key_cancel,
+                    mode=new_key_mode,
+                    custom_key=new_custom_key,
+                    contemporary_extension=eff_contemp,
+                )
 
-            if unmeasured:
+            raw_st = m_cfg.get("staff_times") if eff_contemp else None
+            if isinstance(raw_st, dict) and raw_st and n_staves > 1:
+                first_st_q = None
+                for st_k, st_v in sorted(raw_st.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 99):
+                    st_sp = parse_time_sig_spec(st_v)
+                    if st_sp is not None:
+                        _append_time_el(attr_el, st_sp, staff_num=int(st_k), contemporary_extension=eff_contemp)
+                        if first_st_q is None and not st_sp.get("senza_misura"):
+                            first_st_q = st_sp["quarters_per_bar"]
+                bar_expected_q = first_st_q if first_st_q is not None else active_bar_q
+            elif is_senza_misura and ts_spec is not None:
+                if ts_changed or m_idx == 0:
+                    _append_time_el(attr_el, ts_spec, contemporary_extension=eff_contemp)
+                bar_expected_q = max_vq
+            elif unmeasured:
                 bt = 4
                 while (max_vq * bt / 4).denominator != 1 and bt < 256:
                     bt *= 2
@@ -2792,19 +4141,16 @@ def _emit_part_measures(
                 ET.SubElement(t_el, "beats").text = str(beats_val)
                 ET.SubElement(t_el, "beat-type").text = str(bt)
                 bar_expected_q = Fraction(beats_val * 4, bt)
-            elif ts_changed and ts_parsed is not None:
-                t_el = ET.SubElement(attr_el, "time")
-                ET.SubElement(t_el, "beats").text = str(ts_parsed[0])
-                ET.SubElement(t_el, "beat-type").text = str(ts_parsed[1])
-                bar_expected_q = ts_parsed[2]
+            elif ts_changed and ts_spec is not None:
+                _append_time_el(attr_el, ts_spec, contemporary_extension=eff_contemp)
+                bar_expected_q = ts_spec["quarters_per_bar"]
             elif restore_ts_after_unmeasured:
-                act_parsed = parse_time_sig(active_ts_str or "4/4") or (4, 4, Fraction(4, 1))
-                t_el = ET.SubElement(attr_el, "time", {"print-object": "no"})
-                ET.SubElement(t_el, "beats").text = str(act_parsed[0])
-                ET.SubElement(t_el, "beat-type").text = str(act_parsed[1])
-                bar_expected_q = act_parsed[2]
+                act_spec = active_ts_spec or parse_time_sig_spec("4/4")
+                assert act_spec is not None
+                _append_time_el(attr_el, act_spec, print_object="no", contemporary_extension=eff_contemp)
+                bar_expected_q = act_spec["quarters_per_bar"]
             else:
-                bar_expected_q = active_bar_q
+                bar_expected_q = max_vq if (active_ts_spec and active_ts_spec.get("senza_misura")) else active_bar_q
 
             if m_idx == 0 and n_staves > 1:
                 ET.SubElement(attr_el, "staves").text = str(n_staves)
@@ -2830,30 +4176,54 @@ def _emit_part_measures(
                         or (spec.get("tab_lines") if is_tab_st and spec.get("tab_lines") else (6 if is_tab_st else (staff_lines if n_staves == 1 else 5)))
                     )
                     sd_attrs = {"number": str(k)} if n_staves > 1 else {}
-                    if is_tab_st:
+                    sd_staff_type = str(st_info.get("musicxml_staff_type") or "").strip().lower()
+                    if sd_staff_type not in VALID_STAFF_TYPES:
+                        _raw_st_t = str(st_info.get("staff_type") or "").strip().lower()
+                        sd_staff_type = _raw_st_t if _raw_st_t in VALID_STAFF_TYPES else ""
+                    sd_staff_size = st_info.get("staff_size")
+                    sd_line_details = st_info.get("line_details") if (eff_contemp and isinstance(st_info.get("line_details"), list)) else None
+                    need_sd = is_tab_st or (st_lines_k != 5) or bool(sd_staff_type) or (sd_staff_size is not None) or bool(sd_line_details)
+                    if need_sd:
                         sd_el = ET.SubElement(attr_el, "staff-details", sd_attrs)
-                        ET.SubElement(sd_el, "staff-lines").text = str(st_lines_k)
-                        tuning_raw = st_info.get("tuning") or spec.get("tab_tuning")
-                        if not tuning_raw:
-                            tuning_raw = default_tab_tuning(st_lines_k, str(spec.get("part_name") or ""))
-                        for line_i, t_item in enumerate(tuning_raw, start=1):
-                            if isinstance(t_item, dict):
-                                t_step = str(t_item.get("step") or "E")
-                                t_alt = int(t_item.get("alter") or 0)
-                                t_oct = int(t_item.get("octave") or 2)
-                            else:
-                                t_step, t_alt, t_oct = str(t_item[0]), int(t_item[1]), int(t_item[2])
-                            st_tun = ET.SubElement(sd_el, "staff-tuning", {"line": str(line_i)})
-                            ET.SubElement(st_tun, "tuning-step").text = t_step
-                            if t_alt != 0:
-                                ET.SubElement(st_tun, "tuning-alter").text = str(t_alt)
-                            ET.SubElement(st_tun, "tuning-octave").text = str(t_oct)
-                        capo_v = st_info.get("capo") if st_info.get("capo") is not None else spec.get("capo")
-                        if capo_v and int(capo_v) > 0:
-                            ET.SubElement(sd_el, "capo").text = str(int(capo_v))
-                    elif st_lines_k != 5:
-                        sd_el = ET.SubElement(attr_el, "staff-details", sd_attrs)
-                        ET.SubElement(sd_el, "staff-lines").text = str(st_lines_k)
+                        if sd_staff_type:
+                            ET.SubElement(sd_el, "staff-type").text = sd_staff_type
+                        if is_tab_st or st_lines_k != 5 or sd_line_details:
+                            ET.SubElement(sd_el, "staff-lines").text = str(st_lines_k)
+                        if sd_line_details:
+                            for ld in sd_line_details:
+                                if not isinstance(ld, dict) or ld.get("line") is None:
+                                    continue
+                                ld_attrs: dict[str, str] = {"line": str(int(ld["line"]))}
+                                ld_lt = str(ld.get("line_type") or ld.get("line-type") or "").strip().lower()
+                                if ld_lt in VALID_LINE_TYPES:
+                                    ld_attrs["line-type"] = ld_lt
+                                if ld.get("print_object") in ("yes", "no"):
+                                    ld_attrs["print-object"] = str(ld["print_object"])
+                                ET.SubElement(sd_el, "line-detail", ld_attrs)
+                        if is_tab_st:
+                            tuning_raw = st_info.get("tuning") or spec.get("tab_tuning")
+                            if not tuning_raw:
+                                tuning_raw = default_tab_tuning(st_lines_k, str(spec.get("part_name") or ""))
+                            for line_i, t_item in enumerate(tuning_raw, start=1):
+                                if isinstance(t_item, dict):
+                                    t_step = str(t_item.get("step") or "E")
+                                    t_alt = int(t_item.get("alter") or 0)
+                                    t_oct = int(t_item.get("octave") or 2)
+                                else:
+                                    t_step, t_alt, t_oct = str(t_item[0]), int(t_item[1]), int(t_item[2])
+                                st_tun = ET.SubElement(sd_el, "staff-tuning", {"line": str(line_i)})
+                                ET.SubElement(st_tun, "tuning-step").text = t_step
+                                if t_alt != 0:
+                                    ET.SubElement(st_tun, "tuning-alter").text = str(t_alt)
+                                ET.SubElement(st_tun, "tuning-octave").text = str(t_oct)
+                            capo_v = st_info.get("capo") if st_info.get("capo") is not None else spec.get("capo")
+                            if capo_v and int(capo_v) > 0:
+                                ET.SubElement(sd_el, "capo").text = str(int(capo_v))
+                        if sd_staff_size is not None:
+                            try:
+                                ET.SubElement(sd_el, "staff-size").text = str(float(sd_staff_size))
+                            except (TypeError, ValueError):
+                                pass
 
             eff_tr = mid_transpose_cfg if mid_transpose_cfg is not None else (transpose_cfg if m_idx == 0 else None)
             if isinstance(eff_tr, dict):
@@ -2868,9 +4238,9 @@ def _emit_part_measures(
                         ET.SubElement(tr_el, "octave-change").text = str(oct_c)
 
             if has_measure_style:
-                _append_measure_style_el(attr_el, m_cfg, mr_emit=mr_emit, sl_emit=sl_emit)
+                _append_measure_style_el(attr_el, m_cfg, mr_emit=mr_emit, sl_emit=sl_emit, br_emit=br_emit)
         else:
-            bar_expected_q = active_bar_q
+            bar_expected_q = max_vq if (active_ts_spec and active_ts_spec.get("senza_misura")) else active_bar_q
         prev_was_unmeasured = unmeasured
 
         # Left barline (forward repeat / opening volta bracket) MUST precede notes
@@ -2878,6 +4248,25 @@ def _emit_part_measures(
         if not left_bl and str(m_cfg.get("repeat") or "").lower() in ("forward", "both"):
             left_bl = {"bar_style": "heavy-light", "repeat": "forward"}
         _append_barline_el(m_el, "left", left_bl)
+
+        # Contemporary timed-seconds free bar (e.g. duration_seconds=8 -> printed "ca. 8\"" + exact playback tempo)
+        if dur_sec_val is not None and max_vq > 0:
+            sec_str = str(int(dur_sec_val)) if float(dur_sec_val).is_integer() else str(dur_sec_val)
+            sec_lbl = str(m_cfg.get("duration_seconds_text") or f'ca. {sec_str}"').strip()
+            calc_bpm = round(max(1.0, float(max_vq) * 60.0 / float(dur_sec_val)), 2)
+            _emit_single_direction(
+                m_el,
+                {
+                    "type": "words",
+                    "text": sec_lbl,
+                    "placement": "above",
+                    "italic": True,
+                    "tempo_bpm": int(calc_bpm) if abs(calc_bpm - round(calc_bpm)) < 1e-6 else calc_bpm,
+                },
+                n_staves,
+                default_staff=1,
+                contemporary_extension=eff_contemp,
+            )
 
         # Header directions (tempo, variation/section title, rehearsal mark) ALWAYS sit above the staff
         for hd in m_cfg.get("header_directions") or []:
@@ -2894,6 +4283,7 @@ def _emit_part_measures(
                     m_el, hd_norm, n_staves, default_staff=1, active_ts=active_ts_str,
                     normalize_playback_terms=normalize_playback_terms, tempo_state=tempo_state,
                     measure_num=int(m_num), part_id=part_id, term_log=term_log,
+                    contemporary_extension=eff_contemp,
                 )
 
         # Measure-level chord symbols (<harmony>) emitted right before notes (with <offset> for mid-bar beats)
@@ -2917,6 +4307,16 @@ def _emit_part_measures(
         voices_per_staff_m: dict[int, int] = {}
         for _, d_st_tmp, _ in voices_norm:
             voices_per_staff_m[d_st_tmp] = voices_per_staff_m.get(d_st_tmp, 0) + 1
+
+        # Pre-populate missing staves as empty measure-rest voices BEFORE emission so we never append a
+        # <backup> after a trailing-grace voice (MuseScore/WebMscore attaches grace notes followed by <backup>
+        # to the start of the next voice instead of emitting <grace...after/> before the barline!).
+        if n_staves > 1:
+            covered_init = {d_st_tmp for _, d_st_tmp, _ in voices_norm}
+            for missing_s in range(1, n_staves + 1):
+                if missing_s not in covered_init:
+                    miss_vid = (missing_s - 1) * 4 + 1
+                    voices_norm.append((miss_vid, missing_s, {"voice": miss_vid, "default_staff": missing_s, "events": []}))
 
         # Emit voices sequentially, rewinding cursor via <backup> between voices
         expected_bar_div = int(round(float(bar_expected_q * divisions)))
@@ -2964,6 +4364,44 @@ def _emit_part_measures(
             for st_k in range(1, n_staves + 1)
         }
         oct_seq = 1
+
+        # Stable-reorder voices so any voice ending with trailing measure-end grace notes is emitted LAST
+        # (immediately before <barline> / </measure>, with NO following <backup>). Pre-scan octave shifts in
+        # original order first if reordering occurs so secondary voices on the same staff still inherit 8va/8vb.
+        def _has_trailing_grace(v_item: tuple[int, int, dict[str, Any]]) -> bool:
+            v_evs = v_item[2].get("events") or []
+            return bool(v_evs and isinstance(v_evs[-1], dict) and v_evs[-1].get("grace"))
+
+        if any(_has_trailing_grace(v_it) for v_it in voices_norm[:-1]):
+            for _, d_st_o, v_cfg_o in voices_norm:
+                v_oct_scan = dict(bar_entry_oct_shift)
+                t_o = 0
+                for ev_o in (v_cfg_o.get("events") or []):
+                    if not isinstance(ev_o, dict):
+                        continue
+                    for d_o in (ev_o.get("directions_before") or []):
+                        if _is_octave_shift_dir(d_o):
+                            _prev_o = dict(v_oct_scan)
+                            _update_octave_shift_state(d_o, v_oct_scan, default_staff=d_st_o)
+                            _st_o = int(_normalize_direction_dict(d_o).get("staff") or d_st_o)
+                            for _u_o in set(list(v_oct_scan.keys()) + [_st_o]):
+                                if _u_o == _st_o or v_oct_scan.get(_u_o) != _prev_o.get(_u_o):
+                                    oct_timeline.setdefault(_u_o, []).append((t_o, oct_seq, v_oct_scan.get(_u_o, 0)))
+                                    oct_seq += 1
+                    if not ev_o.get("chord") and not ev_o.get("grace"):
+                        t_o += max(0, int(round(float(event_quarters(ev_o) * divisions))))
+                    for d_o in (ev_o.get("directions_after") or []):
+                        if _is_octave_shift_dir(d_o):
+                            _prev_o = dict(v_oct_scan)
+                            _update_octave_shift_state(d_o, v_oct_scan, default_staff=d_st_o)
+                            _st_o = int(_normalize_direction_dict(d_o).get("staff") or d_st_o)
+                            for _u_o in set(list(v_oct_scan.keys()) + [_st_o]):
+                                if _u_o == _st_o or v_oct_scan.get(_u_o) != _prev_o.get(_u_o):
+                                    oct_timeline.setdefault(_u_o, []).append((t_o, oct_seq, v_oct_scan.get(_u_o, 0)))
+                                    oct_seq += 1
+            voices_norm = [v_it for v_it in voices_norm if not _has_trailing_grace(v_it)] + [
+                v_it for v_it in voices_norm if _has_trailing_grace(v_it)
+            ]
 
         def _oct_shift_at(st_num: int, t_div: int) -> int:
             tl = oct_timeline.get(st_num) or []
@@ -3052,8 +4490,8 @@ def _emit_part_measures(
                                 _append_clef_el(a_mid, new_cl, st_k if n_staves > 1 else None)
                     for mc in mid_by_staff_idx.pop((d_staff, ev_i), []):
                         st_k = max(1, min(n_staves, int(mc.get("staff") or d_staff)))
-                        if mc.get("clef") and str(mc["clef"]) != active_clef.get(st_k):
-                            active_clef[st_k] = str(mc["clef"])
+                        if mc.get("clef") and mc["clef"] != active_clef.get(st_k):
+                            active_clef[st_k] = mc["clef"] if isinstance(mc["clef"], dict) else str(mc["clef"])
                             a_mid = ET.SubElement(m_el, "attributes")
                             _append_clef_el(a_mid, active_clef[st_k], st_k if n_staves > 1 else None)
 
@@ -3100,7 +4538,13 @@ def _emit_part_measures(
                             m_el, d, n_staves, default_staff=d_st_eff, active_ts=active_ts_str,
                             normalize_playback_terms=normalize_playback_terms, tempo_state=tempo_state,
                             measure_num=int(m_num), part_id=part_id, term_log=term_log,
+                            contemporary_extension=eff_contemp,
                         )
+
+                    if eff_contemp and not ev.get("chord") and ev.get("barline_before"):
+                        _append_barline_el(m_el, "middle", ev["barline_before"])
+                    if not ev.get("chord") and ev.get("figured_bass"):
+                        _append_figured_bass_el(m_el, ev["figured_bass"], divisions=divisions)
 
                     if str(ev.get("kind") or "").lower() == "forward":
                         fq = Fraction(str(ev.get("quarters") or "0"))
@@ -3142,11 +4586,14 @@ def _emit_part_measures(
                             active_play_mute=eff_mute,
                             active_inst_id=active_inst_ref[0],
                             inherited_tremolo_type=(active_chord_trem_type if ev.get("chord") else None),
+                            contemporary_extension=eff_contemp,
                         )
                         if pending_open_mute.get(ev_staff) and str(ev.get("kind") or "note").lower() == "note":
                             pending_open_mute[ev_staff] = False
                         cursor += adv
                         total_notes += 1
+                        if eff_contemp and not ev.get("chord") and ev.get("barline_after"):
+                            _append_barline_el(m_el, "middle", ev["barline_after"])
 
                     for d in ev.get("directions_after") or []:
                         d_st_eff = d_staff if _is_octave_shift_dir(d) else ev_staff
@@ -3173,6 +4620,7 @@ def _emit_part_measures(
                                 m_el, d, n_staves, default_staff=d_st_eff, active_ts=active_ts_str,
                                 normalize_playback_terms=normalize_playback_terms, tempo_state=tempo_state,
                                 measure_num=int(m_num), part_id=part_id, term_log=term_log,
+                                contemporary_extension=eff_contemp,
                             )
                         pending_after.clear()
 
@@ -3263,6 +4711,11 @@ MUSICXML_DTD_CHILD_ORDER: dict[str, list[str]] = {
         "root", "function", "kind", "inversion", "bass", "degree", "frame",
         "offset", "footnote", "level", "staff",
     ],
+    "frame": ["frame-strings", "frame-frets", "first-fret", "frame-note"],
+    "frame-note": ["string", "fret", "fingering", "barre"],
+    "figured-bass": ["figure", "duration", "footnote", "level"],
+    "figure": ["prefix", "figure-number", "suffix", "extend"],
+    "play": ["ipa", "mute", "semi-pitched", "other-play"],
     "note": [
         "grace", "cue", "chord", "pitch", "unpitched", "rest", "duration", "tie", "instrument",
         "footnote", "level", "voice", "type", "dot", "accidental", "time-modification", "stem",
@@ -3274,14 +4727,29 @@ MUSICXML_DTD_CHILD_ORDER: dict[str, list[str]] = {
         "accidental-mark", "other-notation",
     ],
     "bend": ["bend-alter", "pre-bend", "release", "with-bar"],
+    "harmonic": ["natural", "artificial", "base-pitch", "touching-pitch", "sounding-pitch"],
+    "hole": ["hole-type", "hole-closed", "hole-shape"],
+    "harmon-mute": ["harmon-closed"],
+    "arrow": ["arrow-direction", "arrow-style", "arrowhead", "circular-arrow"],
+    "pedal-tuning": ["pedal-step", "pedal-alter"],
+    "accord": ["tuning-step", "tuning-alter", "tuning-octave"],
+    "accordion-registration": ["accordion-high", "accordion-middle", "accordion-low"],
+    "stick": ["stick-type", "stick-material"],
+    "tuplet": ["tuplet-actual", "tuplet-normal"],
+    "tuplet-actual": ["tuplet-number", "tuplet-type", "tuplet-dot"],
+    "tuplet-normal": ["tuplet-number", "tuplet-type", "tuplet-dot"],
     "direction": ["direction-type", "offset", "footnote", "level", "voice", "staff", "sound", "listening"],
     "sound": ["instrument-change", "midi-device", "midi-instrument", "play", "swing", "offset"],
     "clef": ["sign", "line", "clef-octave-change"],
-    "key": ["cancel", "fifths", "mode"],
+    "key": ["cancel", "fifths", "mode", "key-step", "key-alter", "key-accidental", "key-octave"],
     "pitch": ["step", "alter", "octave"],
     "rest": ["display-step", "display-octave"],
     "barline": ["bar-style", "footnote", "level", "wavy-line", "segno", "coda", "fermata", "ending", "repeat"],
-    "time": ["beats", "beat-type", "senza-misura"],
+    "time": ["beats", "beat-type", "interchangeable", "senza-misura"],
+    "interchangeable": ["time-relation", "beats", "beat-type"],
+    "time-modification": ["actual-notes", "normal-notes", "normal-type", "normal-dot"],
+    "metronome": ["beat-unit", "beat-unit-dot", "beat-unit-tied", "per-minute", "metronome-arrows", "metronome-note", "metronome-relation"],
+    "metronome-note": ["metronome-type", "metronome-dot", "metronome-beam", "metronome-tied", "metronome-tuplet"],
 }
 
 
@@ -3289,13 +4757,87 @@ def _check_musicxml_dtd_order(root: ET.Element) -> list[str]:
     """Read-only MusicXML 4.0 DTD child-element order check (never mutates XML)."""
     violations: list[str] = []
     for el in root.iter():
-        seq = MUSICXML_DTD_CHILD_ORDER.get(el.tag)
+        tag = el.tag
+        if tag in ("time", "interchangeable"):
+            # MusicXML 4.0 DTD: ((beats, beat-type)+, interchangeable?) | senza-misura
+            # (interchangeable starts with optional time-relation, then (beats, beat-type)+)
+            tags = [c.tag for c in el]
+            if tag == "time" and tags == ["senza-misura"]:
+                continue
+            rem = list(tags)
+            if tag == "interchangeable" and rem and rem[0] == "time-relation":
+                rem.pop(0)
+            if tag == "time" and rem and rem[-1] == "interchangeable":
+                rem.pop()
+            if not rem or len(rem) % 2 != 0 or any(rem[i] != "beats" or rem[i + 1] != "beat-type" for i in range(0, len(rem), 2)):
+                violations.append(f"<{tag}>: {tags}")
+                if len(violations) >= 10:
+                    break
+            continue
+        if tag == "key" and any(c.tag == "key-step" for c in el):
+            # Non-traditional key: ((key-step, key-alter, key-accidental?)*, key-octave*)
+            tags = [c.tag for c in el]
+            i = 0
+            ok = True
+            while i < len(tags) and tags[i] == "key-step":
+                if i + 1 >= len(tags) or tags[i + 1] != "key-alter":
+                    ok = False
+                    break
+                i += 2
+                if i < len(tags) and tags[i] == "key-accidental":
+                    i += 1
+            while i < len(tags) and tags[i] == "key-octave":
+                i += 1
+            if not ok or i != len(tags):
+                violations.append(f"<key>: {tags}")
+                if len(violations) >= 10:
+                    break
+            continue
+        if tag == "metronome" and any(c.tag == "metronome-note" for c in el):
+            # MusicXML 4.0 DTD: (metronome-arrows?, metronome-note+, (metronome-relation, metronome-note+)?)
+            tags = [c.tag for c in el]
+            rem = list(tags)
+            if rem and rem[0] == "metronome-arrows":
+                rem.pop(0)
+            rel_idxs = [idx for idx, t in enumerate(rem) if t == "metronome-relation"]
+            ok = (
+                len(rel_idxs) <= 1
+                and all(t in ("metronome-note", "metronome-relation") for t in rem)
+                and bool(rem)
+                and rem[0] == "metronome-note"
+                and (not rel_idxs or (rel_idxs[0] > 0 and rel_idxs[0] < len(rem) - 1))
+            )
+            if not ok:
+                violations.append(f"<metronome>: {tags}")
+                if len(violations) >= 10:
+                    break
+            continue
+        if tag == "lyric":
+            # MusicXML 4.0 DTD: (((syllabic?, text, (elision, syllabic?, text)*, extend?) | extend | laughing | humming), end-line?, end-paragraph?)
+            tags = [c.tag for c in el]
+            rem = list(tags)
+            if rem and rem[-1] == "end-paragraph":
+                rem.pop()
+            if rem and rem[-1] == "end-line":
+                rem.pop()
+            if rem in (["laughing"], ["humming"], ["extend"]):
+                continue
+            if rem and rem[-1] == "extend":
+                rem.pop()
+            # Remaining must be alternating (syllabic?, text) separated by elision
+            ok_lyr = bool(rem) and all(t in ("syllabic", "text", "elision") for t in rem) and ("text" in rem)
+            if not ok_lyr:
+                violations.append(f"<lyric>: {tags}")
+                if len(violations) >= 10:
+                    break
+            continue
+        seq = MUSICXML_DTD_CHILD_ORDER.get(tag)
         if not seq:
             continue
         tags = [c.tag for c in el if c.tag in seq]
         idxs = [seq.index(t) for t in tags]
         if idxs != sorted(idxs):
-            violations.append(f"<{el.tag}>: {tags}")
+            violations.append(f"<{tag}>: {tags}")
             if len(violations) >= 10:
                 break
     return violations
@@ -3701,24 +5243,33 @@ def _resolve_score_instrument_tags(
     }
     canon_name = canon_map.get(snd, pname)
 
-    # Orchestral string sections (Violins I/II, Violas, Cellos, Double Basses) need <ensemble/> + GM 49 (String Ensemble 1)
-    is_string_sec = snd in ("strings.violin", "strings.viola", "strings.cello", "strings.contrabass", "strings.group")
-    is_plural_section = bool(re.search(r"\b(?:violins|violas|cellos|basses|contrabasses|double\s+basses|violini|viole|violoncelli|contrabbassi)\b", low)) or bool(
-        re.search(r"\bviolin\s*(?:i|ii|1|2)\b", low)
-    )
-    is_ensemble = is_string_sec and (not is_solo_explicit) and (is_plural_section or is_orchestral_multi)
-    if is_ensemble and snd != "strings.group":
-        # GM 49 = String Ensemble 1 (warm section strings for GM playback; Sibelius Sounds / NotePerformer uses <instrument-sound> + <ensemble/>)
-        prog = 49
-        if snd == "strings.violin":
-            canon_name = "Violins"
-        elif snd == "strings.viola":
-            canon_name = "Violas"
-        elif snd == "strings.cello":
-            canon_name = "Violoncellos"
-        elif snd == "strings.contrabass":
-            canon_name = "Contrabasses"
+    # Sibelius / Dorico / MuseScore string compatibility:
+    # Individual string sections must keep singular canonical names (Violin I/II, Viola, Violoncello, Contrabass),
+    # their own GM program (41/42/43/44), and omit <ensemble/>; emitting plural names + <ensemble/> + GM 49
+    # causes Sibelius's MusicXML importer to miss its SoundWorld/instrument lookup and fall back to Piano.
+    if snd == "strings.violin":
+        if re.search(r"\b(?:violins?|violini)\s*(?:i|1)\b", low):
+            canon_name = "Violin I"
+        elif re.search(r"\b(?:violins?|violini)\s*(?:ii|2)\b", low):
+            canon_name = "Violin II"
+        else:
+            canon_name = "Violin"
+        if prog in (1, 49):
+            prog = 41
+    elif snd == "strings.viola":
+        canon_name = "Viola"
+        if prog in (1, 49):
+            prog = 42
+    elif snd == "strings.cello":
+        canon_name = "Violoncello"
+        if prog in (1, 49):
+            prog = 43
+    elif snd == "strings.contrabass":
+        canon_name = "Contrabass"
+        if prog in (1, 49):
+            prog = 44
 
+    is_ensemble = (snd == "strings.group") and (not is_solo_explicit)
     return canon_name, snd, is_ensemble, prog
 
 
@@ -3843,6 +5394,65 @@ def _sync_multipart_barlines(prepared: list[dict[str, Any]], max_bars: int) -> N
                 m["repeat"] = ref_rep
 
 
+def _collect_residual_beat_errors(
+    part_m_reps: list[tuple[str, str, list[dict[str, Any]]]],
+    divisions: int,
+    *,
+    max_entries: int = 200,
+) -> list[dict[str, Any]]:
+    """Collect explicit per-measure beat mismatches (and cross-part duration spread) for reporting."""
+    div_f = float(max(1, int(divisions)))
+    by_gm: dict[int, dict[str, Any]] = {}
+    for pid, pname, m_reps in part_m_reps:
+        for mr in m_reps:
+            if mr.get("all_exact", True):
+                continue
+            gm = int(mr.get("global_m") or 0)
+            bad_vs = []
+            for vr in mr.get("voices") or []:
+                if vr.get("exact", True):
+                    continue
+                act_q = round(float(vr.get("actual_div") or 0) / div_f, 4)
+                exp_q = round(float(vr.get("expected_div") or 0) / div_f, 4)
+                bad_vs.append({
+                    "voice": int(vr.get("voice") or 1),
+                    "staff": int(vr.get("default_staff") or 1),
+                    "actual_q": act_q,
+                    "expected_q": exp_q,
+                    "delta_q": round(act_q - exp_q, 4),
+                })
+            if not bad_vs:
+                continue
+            rec = by_gm.setdefault(
+                gm,
+                {
+                    "global_m": gm,
+                    "expected_q": bad_vs[0]["expected_q"],
+                    "parts": [],
+                },
+            )
+            rec["parts"].append({
+                "part_id": pid,
+                "part_name": pname,
+                "voices": bad_vs,
+            })
+
+    out: list[dict[str, Any]] = []
+    for gm in sorted(by_gm):
+        rec = by_gm[gm]
+        part_max_qs = [
+            max(v["actual_q"] for v in p["voices"])
+            for p in rec["parts"]
+            if p.get("voices")
+        ]
+        spread_q = round(max(part_max_qs) - min(part_max_qs), 4) if len(part_max_qs) >= 2 else 0.0
+        rec["cross_part_spread_q"] = spread_q
+        out.append(rec)
+        if len(out) >= max_entries:
+            break
+    return out
+
+
 def build_musicxml(
     spec: dict[str, Any],
     *,
@@ -3910,12 +5520,17 @@ def build_musicxml(
     trem_s = len(v_root.findall(".//tremolo[@type='start']"))
     trem_e = len(v_root.findall(".//tremolo[@type='stop']"))
     exact_bars = sum(1 for mr in measure_reports if mr["all_exact"])
+    p_name_single = str(spec.get("part_name") or (spec.get("metadata") or {}).get("part_name") or "Part 1")
+    p_id_single = str(spec.get("part_id") or "P1")
+    residual_beat_errors = _collect_residual_beat_errors([(p_id_single, p_name_single, measure_reports)], divisions)
     report = {
         "status": "OK" if (exact_bars == len(measure_reports) and slurs_s == slurs_e and wedges_s == wedges_e and trem_s == trem_e and not dtd_violations) else "WARN",
         "divisions": divisions,
         "n_staves": n_staves,
         "measures_total": len(measure_reports),
         "measures_beat_exact": exact_bars,
+        "residual_beat_error_measures": len(residual_beat_errors),
+        "residual_beat_errors": residual_beat_errors,
         "notes_and_rests": total_notes,
         "slurs_start_stop": [slurs_s, slurs_e],
         "wedges_start_stop": [wedges_s, wedges_e],
@@ -4061,6 +5676,7 @@ def build_multipart_musicxml(
     total_bars_slots = 0
     total_exact_slots = 0
     part_reports: list[dict[str, Any]] = []
+    part_m_reps_all: list[tuple[str, str, list[dict[str, Any]]]] = []
     term_log: list[dict[str, Any]] = []
 
     for p_ord, item in enumerate(prepared):
@@ -4079,8 +5695,13 @@ def build_multipart_musicxml(
             term_log=term_log,
             layout_plan=layout_plan,
             is_first_part=(p_ord == 0),
+            contemporary_extension=(
+                bool(score_meta.get("contemporary_extension", False))
+                or bool(item["spec"].get("contemporary_extension", False))
+            ),
         )
         p_exact = sum(1 for mr in m_reps if mr["all_exact"])
+        part_m_reps_all.append((item["part_id"], item["part_name"], m_reps))
         total_notes += p_notes
         total_bars_slots += len(m_reps)
         total_exact_slots += p_exact
@@ -4103,6 +5724,7 @@ def build_multipart_musicxml(
     wedges_e = len(v_root.findall(".//wedge[@type='stop']"))
     trem_s = len(v_root.findall(".//tremolo[@type='start']"))
     trem_e = len(v_root.findall(".//tremolo[@type='stop']"))
+    residual_beat_errors = _collect_residual_beat_errors(part_m_reps_all, divisions)
     report = {
         "status": "OK" if (total_exact_slots == total_bars_slots and slurs_s == slurs_e and wedges_s == wedges_e and trem_s == trem_e and not dtd_violations) else "WARN",
         "divisions": divisions,
@@ -4110,6 +5732,8 @@ def build_multipart_musicxml(
         "measures_per_part": max_bars,
         "measures_total": total_bars_slots,
         "measures_beat_exact": total_exact_slots,
+        "residual_beat_error_measures": len(residual_beat_errors),
+        "residual_beat_errors": residual_beat_errors,
         "notes_and_rests": total_notes,
         "slurs_start_stop": [slurs_s, slurs_e],
         "wedges_start_stop": [wedges_s, wedges_e],

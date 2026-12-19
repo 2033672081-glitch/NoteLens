@@ -188,6 +188,7 @@ def cmd_prepare(
                 "staff_type": job.staff_type,
                 "is_tab_pair": bool(job.is_tab_pair),
                 "band_extension": bool(job.band_extension),
+                "contemporary_extension": bool(job.contemporary_extension),
                 "window_file": wf,
                 "global_m_start": int(win_meta.get("global_m_start") or job.global_m_start),
                 "global_m_end": int(win_meta.get("global_m_end") or job.global_m_end),

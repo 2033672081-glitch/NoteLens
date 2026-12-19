@@ -219,6 +219,77 @@ class TestVisionCropsCalibration(unittest.TestCase):
             self.assertFalse(evs_after[19].get("directions_after"))
             self.assertEqual(evs_after[10]["directions_after"][0]["shift_type"], "stop")
 
+    def test_cross_window_octave_shift_auto_closes_before_rest_and_new_start(self):
+        from app.agent_step4_cli import _guard_cross_window_octave_shifts
+
+        # Repro Ravel Introduction et Allegro P01 M05 (8va + exit_state) -> M06 (whole rest) -> M10 (new 8va)
+        m5 = {
+            "global_m": 5,
+            "voices": [{
+                "voice": 1, "default_staff": 1,
+                "events": [
+                    {"kind": "note", "staff": 1, "pitch": "A5", "type": "32nd", "directions_before": [{"type": "octave_shift", "shift_type": "down", "size": 8, "staff": 1}]},
+                    {"kind": "note", "staff": 1, "pitch": "A6", "type": "32nd"},
+                ],
+            }],
+        }
+        m6 = {
+            "global_m": 6,
+            "voices": [{"voice": 1, "default_staff": 1, "events": [{"kind": "measure_rest", "staff": 1}]}],
+        }
+        m10 = {
+            "global_m": 10,
+            "voices": [{
+                "voice": 1, "default_staff": 1,
+                "events": [
+                    {"kind": "note", "staff": 2, "pitch": "A1", "type": "32nd"},
+                    {"kind": "note", "staff": 1, "pitch": "C#4", "type": "32nd"},
+                    {"kind": "note", "staff": 1, "pitch": "C#6", "type": "32nd", "directions_before": [{"type": "octave_shift", "shift_type": "down", "size": 8, "staff": 1}], "directions_after": [{"type": "octave_shift", "shift_type": "stop", "size": 8, "staff": 1}]},
+                ],
+            }],
+        }
+        units = [
+            {"unit_key": "u1", "track_ids": ["t1"], "measures": [m5]},
+            {"unit_key": "u2", "track_ids": ["t1"], "measures": [m6]},
+            {"unit_key": "u3", "track_ids": ["t1"], "measures": [m10]},
+        ]
+        win_meta = {
+            ("u1", 5): ("m5.png", {}, {"octave_shift": {"staff": 1, "shift_type": "down"}}),
+            ("u2", 6): ("m6.png", {}, {}),
+            ("u3", 10): ("m10.png", {}, {}),
+        }
+        closed = _guard_cross_window_octave_shifts(units, win_meta)
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed[0]["opened_at_m"], 5)
+        self.assertEqual(closed[0]["closed_before_m"], 6)
+        self.assertEqual(closed[0]["reason"], "unclosed_octave_shift_before_rest_measure")
+        self.assertEqual(m5["voices"][0]["events"][-1]["directions_after"][-1]["shift_type"], "stop")
+
+        # Also verify Rule 2 (no rest in between, next bar starts a brand-new 8va directly)
+        m5b = {
+            "global_m": 5,
+            "voices": [{
+                "voice": 1, "default_staff": 1,
+                "events": [{"kind": "note", "staff": 1, "pitch": "A5", "type": "quarter", "directions_before": [{"type": "octave_shift", "shift_type": "down", "size": 8, "staff": 1}]}],
+            }],
+        }
+        m6b = {
+            "global_m": 6,
+            "voices": [{
+                "voice": 1, "default_staff": 1,
+                "events": [
+                    {"kind": "note", "staff": 1, "pitch": "C4", "type": "quarter"},
+                    {"kind": "note", "staff": 1, "pitch": "C6", "type": "quarter", "directions_before": [{"type": "octave_shift", "shift_type": "down", "size": 8, "staff": 1}], "directions_after": [{"type": "octave_shift", "shift_type": "stop", "size": 8, "staff": 1}]},
+                ],
+            }],
+        }
+        closed2 = _guard_cross_window_octave_shifts(
+            [{"unit_key": "u1", "track_ids": ["t1"], "measures": [m5b]}, {"unit_key": "u2", "track_ids": ["t1"], "measures": [m6b]}],
+            {("u1", 5): ("m5.png", {}, {"octave_shift": {"staff": 1, "shift_type": "down"}}), ("u2", 6): ("m6.png", {}, {})},
+        )
+        self.assertEqual(len(closed2), 1)
+        self.assertEqual(closed2[0]["reason"], "unclosed_octave_shift_before_new_octave_start")
+
 
 if __name__ == "__main__":
     unittest.main()

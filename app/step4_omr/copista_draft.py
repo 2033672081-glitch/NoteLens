@@ -1233,8 +1233,11 @@ def _rescue_dense_measures_with_copista(
 
     improved_any = False
 
-    # Estimate this unit's bare staff-line ink baseline so bold/aged scans (e.g. thick Peters staff lines
-    # with bare ink_s ~ 0.22-0.26) NEVER trigger 100+ false per-bar CPU rescues on normal/whole-rest bars!
+    # Estimate this unit's bare staff-line ink baseline scaled to `real_sp` so small cue staves
+    # (sp~7px where 5 bare 2px lines alone take ~0.35 ink) and bold/aged scans NEVER trigger
+    # false per-bar CPU rescues on normal/whole-rest bars!
+    _base_cap_emp = min(0.44, max(0.26, 2.6 / max(5.0, real_sp)))
+    _base_cap_all = min(0.40, max(0.22, 2.3 / max(5.0, real_sp)))
     _all_ink_s = [float((density_by_m.get(job.global_m_start + i) or {}).get("ink_ratio_staff") or 0.0) for i in range(len(job.measure_boxes))]
     _empty_ink_s = [
         float((density_by_m.get(job.global_m_start + i) or {}).get("ink_ratio_staff") or 0.0)
@@ -1243,11 +1246,14 @@ def _rescue_dense_measures_with_copista(
         or int((density_by_m.get(job.global_m_start + i) or {}).get("det_mrest_count") or 0) >= 1
     ]
     if _empty_ink_s:
-        base_ink_s = min(min(_empty_ink_s), 0.26)
+        base_ink_s = min(min(_empty_ink_s), _base_cap_emp)
     elif _all_ink_s:
-        base_ink_s = min(min(_all_ink_s) * 0.85, 0.22)
+        base_ink_s = min(min(_all_ink_s) * 0.85, _base_cap_all)
     else:
         base_ink_s = 0.12
+
+    _n_st_u = max(1, len(job.staves))
+    _dense_note_thr = 14 if _n_st_u == 1 else (12 * _n_st_u)
 
     for mi, (mx0_p, mx1_p) in enumerate(job.measure_boxes):
         gm = job.global_m_start + mi
@@ -1261,10 +1267,10 @@ def _rescue_dense_measures_with_copista(
 
         is_zero_miss = (orig_note_n == 0) and (det_mrest == 0) and (
             exc_s >= 0.10
-            or (ink_s >= 0.28 and ink_c >= 0.10)
+            or (ink_s >= max(0.28, base_ink_s + 0.08) and ink_c >= 0.10)
         )
         is_dense_wide = (full_omr_w > 1500) and (
-            (orig_note_n >= 12 and (exc_s >= 0.12 or ink_c >= 0.16))
+            (orig_note_n >= _dense_note_thr and (exc_s >= 0.14 or (exc_s >= 0.08 and ink_c >= 0.18)))
             or (1 <= orig_note_n <= 4 and det_mrest == 0 and exc_s >= 0.15 and ink_c >= 0.12)
         )
         if not (is_zero_miss or is_dense_wide):
@@ -1285,8 +1291,11 @@ def _rescue_dense_measures_with_copista(
             else:
                 hdr_w = 0
 
-        # Multi-scale sweep: 15px sweet spot first, plus 11.0px & 19.0px for zero-note / dense-chord misses
-        target_sps = [15.0, 11.0, 19.0] if is_zero_miss else [15.0, 18.5]
+        # Multi-scale sweep: 15px sweet spot first; only run extra scales when evidence warrants it
+        if is_zero_miss:
+            target_sps = [15.0, 11.0, 19.0] if exc_s >= 0.14 else [15.0, 11.0]
+        else:
+            target_sps = [15.0, 18.5]
         best_bar_ancs: list[dict[str, Any]] | None = None
         best_bar_note_n = orig_note_n
 
@@ -1553,8 +1562,12 @@ def _rescue_dense_measures_with_copista(
             if cand_note_n > best_bar_note_n:
                 best_bar_note_n = cand_note_n
                 best_bar_ancs = cand_ancs
-            # Fast exit on dense wide bar if 15px already recovered substantially
-            if is_dense_wide and best_bar_note_n >= orig_note_n + 6:
+            # Fast exit:
+            # - On dense wide bars: if 15px native-res pass already confirmed no lost notes (<= orig) OR recovered >=6 notes, stop.
+            # - On zero-miss bars: if we already recovered >=2 notes, stop.
+            if is_dense_wide and (cand_note_n <= orig_note_n or best_bar_note_n >= orig_note_n + 6):
+                break
+            if is_zero_miss and best_bar_note_n >= 2:
                 break
 
         min_gain = 2 if orig_note_n > 0 else 2
@@ -7572,6 +7585,355 @@ def _reconcile_page_key_and_clef_consensus(
     return any_changed
 
 
+def _get_available_ram_gb() -> float:
+    """Return currently available physical RAM in GB (best-effort, zero extra dependencies)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MEMORYSTATUSEX()
+            ms.dwLength = ctypes.sizeof(ms)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                return float(ms.ullAvailPhys) / 1e9
+        else:
+            meminfo = Path("/proc/meminfo")
+            if meminfo.is_file():
+                for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("MemAvailable:"):
+                        kb = float(line.split()[1])
+                        return kb / 1e6
+    except Exception:
+        pass
+    return 0.0
+
+
+def _choose_step4a_workers(n_pending_neural: int) -> tuple[int, int]:
+    """Choose safe (n_workers, torch_threads_per_worker) for CPU Copista 4a multiprocessing."""
+    cpu_cnt = max(1, int(os.cpu_count() or 1))
+    env_raw = str(os.environ.get("NOTELENS_STEP4A_WORKERS") or "").strip()
+    if env_raw:
+        try:
+            forced = max(1, min(8, int(env_raw)))
+            if forced == 1 or n_pending_neural < 2:
+                return 1, 0
+            nw = min(forced, n_pending_neural)
+            return nw, max(1, cpu_cnt // nw)
+        except ValueError:
+            pass
+    # Small runs (<6 units): process-spawn + model load overhead outweighs parallelism
+    if n_pending_neural < 6 or cpu_cnt < 4:
+        return 1, 0
+    max_by_cpu = min(4, max(2, cpu_cnt // 3)) if cpu_cnt >= 6 else 2
+    avail_gb = _get_available_ram_gb()
+    max_by_ram = max(1, int((avail_gb - 2.5) // 1.3)) if avail_gb > 0.0 else 2
+    n_workers = max(1, min(4, n_pending_neural // 2, max_by_cpu, max_by_ram))
+    if n_workers <= 1:
+        return 1, 0
+    return n_workers, max(1, cpu_cnt // n_workers)
+
+
+def _precision_win_ranges_for_unit(
+    j_obj: Step4UnitJob,
+    max_bars_per_window: int | None,
+    tier_val: str = "dense",
+    density_map: dict[int, dict[str, Any]] | None = None,
+) -> list[tuple[int, int]] | None:
+    if max_bars_per_window is None or int(max_bars_per_window) <= 0:
+        return None
+    # Only micro-slice genuinely dense/note-heavy units into 1-2 bar windows;
+    # simple/resting units (e.g. resting top staff carrying only chord symbols) stay 1 window.
+    if tier_val != "dense":
+        return None
+    n_m = len(j_obj.measure_boxes)
+    if n_m <= 0:
+        return None
+    step = max(1, int(max_bars_per_window))
+    # Ultra-dense multi-staff bars (e.g. Ravel 32nd-note piano with >=22 notes or >=10 accidentals in a bar):
+    # slice to 1 bar per window so desktop Agents' ViewImage never blurs wide strips and never needs PIL cropping!
+    if step > 1 and density_map and j_obj.n_staves >= 2 and not j_obj.is_tab_pair:
+        max_bar_n = max((int(d.get("note_count") or 0) for d in density_map.values()), default=0)
+        max_bar_acc = max((int(d.get("det_accid_count") or 0) for d in density_map.values()), default=0)
+        if max_bar_n >= 22 or max_bar_acc >= 10:
+            step = 1
+    return [(i, min(n_m - 1, i + step - 1)) for i in range(0, n_m, step)]
+
+
+def _should_hide_anchors_for_unit(j_obj: Step4UnitJob, hide_tab_anchor_boxes: bool) -> bool:
+    if not hide_tab_anchor_boxes:
+        return False
+    return bool(j_obj.is_tab_pair or str(j_obj.staff_type or "").strip().lower() in ("drum-kit", "tab"))
+
+
+def _compute_single_step4a_unit(
+    job: Step4UnitJob,
+    zoom_clean_dir: Path,
+    anchored_dir: Path,
+    tmp_dir: Path,
+    *,
+    max_bars_per_window: int | None,
+    hide_tab_anchor_boxes: bool,
+    expected_slope: float | None = None,
+    model: Any = None,
+    cop_pipe: Any = None,
+    read_revised: Any = None,
+) -> tuple[dict[str, Any], Any, Any, Any]:
+    """Compute Step 4a anchors, density, and zoomed reading windows for one unit."""
+    hide_anch_this = _should_hide_anchors_for_unit(job, hide_tab_anchor_boxes)
+    cur_mb_sig = _measure_boxes_sig(job)
+    raw_im = Image.open(job.clean_path).convert("L")
+    bypass_drum = is_drum_kit_job(job)
+    bypass_tab = is_tab_only_job(job)
+    scale = 1.0
+    omr_w = raw_im.width
+
+    if bypass_drum or bypass_tab:
+        draft_mode = "drum_kit_vlm_direct" if bypass_drum else "tab_vlm_direct"
+        staves_matched = [
+            {
+                "staff_local_idx": st.staff_local_idx,
+                "staff_id": st.staff_id,
+                "copista_staff_idx": None,
+                "y0_clean": round(st.y0 - job.clean_bbox_px[1], 2),
+                "y1_clean": round(st.y1 - job.clean_bbox_px[1], 2),
+                "sp": round(st.sp, 2),
+                "prior_clef": st.clef,
+                "prior_fifths": st.key_fifths,
+                "staff_lines": int(getattr(st, "staff_lines", 5) or (job.tab_lines if bypass_tab and job.tab_lines else 5)),
+                "detected_clef": None,
+                "clef_events": [],
+            }
+            for st in job.staves
+        ]
+        anchors: list[dict[str, Any]] = []
+        det_counts_by_m: dict[int, dict[str, int]] = {}
+    else:
+        if model is None:
+            from app.copista_adapter import _get_evidence_model
+            from copisteria import pipeline as _cop_pipe
+            from copisteria.revise import read_revised as _read_revised
+
+            model = _get_evidence_model()
+            cop_pipe = _cop_pipe
+            read_revised = _read_revised
+
+        avg_sp = sum(st.sp for st in job.staves) / max(1, len(job.staves))
+        if avg_sp > 0 and avg_sp < 13.5:
+            scale = min(1.85, 15.0 / avg_sp)
+        if raw_im.width * scale < 1500:
+            scale = max(scale, min(2.0, 1600.0 / max(1, raw_im.width)))
+
+        omr_w = max(1, int(round(raw_im.width * scale)))
+        omr_h = max(1, int(round(raw_im.height * scale)))
+        omr_im = raw_im.resize((omr_w, omr_h), Image.Resampling.LANCZOS) if abs(scale - 1.0) > 1e-3 else raw_im
+
+        pad_x = 60
+        pad_y = max(110, int(round(omr_h * 0.25)))
+        canvas = Image.new("L", (omr_w + 2 * pad_x, omr_h + 2 * pad_y), 255)
+        canvas.paste(omr_im, (pad_x, pad_y))
+        tmp_png = tmp_dir / f"{job.unit_key}.png"
+        for _sc_old in tmp_dir.glob(f"{tmp_png.stem}.*"):
+            try:
+                _sc_old.unlink(missing_ok=True)
+            except OSError:
+                pass
+        canvas.save(tmp_png)
+
+        try:
+            dets, cands, feats = cop_pipe.inputs(tmp_png, model)
+            det_counts_by_m = _collect_det_symbol_counts(job, dets, scale, pad_x, pad_y)
+            if str(job.staff_type or "").lower() == "1-line":
+                draft_mode = "percussion_dets"
+                staves_matched, anchors = _extract_1line_percussion_anchors(job, dets, scale, pad_x, pad_y)
+            else:
+                draft_mode = "copista_5line"
+                rd_res = read_revised(
+                    dets,
+                    canvas.width,
+                    canvas.height,
+                    model,
+                    device="cpu",
+                    attention=False,
+                    image=canvas,
+                    cands=cands,
+                    feats=feats,
+                )
+                staves_matched, anchors = _extract_5line_anchors(
+                    job, rd_res, scale, pad_x, pad_y, dets=dets, expected_slope=expected_slope
+                )
+                if is_tab_pair_job(job):
+                    draft_mode = "copista_5line_plus_tab"
+                    tab_local_idxs = {
+                        st.staff_local_idx
+                        for st in job.staves
+                        if str(st.clef or "").strip().upper() == "TAB" or int(getattr(st, "staff_lines", 5) or 5) != 5
+                    }
+                    if tab_local_idxs:
+                        anchors = [a for a in anchors if int(a.get("staff") or 1) not in tab_local_idxs]
+        finally:
+            for tmp_f in tmp_dir.glob(f"{job.unit_key}.*"):
+                try:
+                    tmp_f.unlink()
+                except OSError:
+                    pass
+
+    anchors_by_m: dict[int, list[dict[str, Any]]] = {}
+    for a in anchors:
+        anchors_by_m.setdefault(int(a["global_m"]), []).append(a)
+
+    density_by_m = _compute_measure_density_metrics(
+        job, staves_matched, anchors_by_m, det_counts_by_m, raw_im
+    )
+    if draft_mode == "copista_5line" and model is not None:
+        _rescued = _rescue_dense_measures_with_copista(
+            job,
+            raw_im,
+            staves_matched,
+            anchors_by_m,
+            density_by_m,
+            int(omr_w),
+            model,
+            cop_pipe,
+            read_revised,
+            tmp_dir,
+        )
+        if _rescued:
+            density_by_m = _compute_measure_density_metrics(
+                job, staves_matched, anchors_by_m, det_counts_by_m, raw_im
+            )
+        _hb_rescued = _incremental_halfbar_rescan_dense_measures(
+            job,
+            raw_im,
+            staves_matched,
+            anchors_by_m,
+            det_counts_by_m,
+            density_by_m,
+            float(scale),
+            model,
+            cop_pipe,
+            tmp_dir,
+        )
+        if _hb_rescued:
+            density_by_m = _compute_measure_density_metrics(
+                job, staves_matched, anchors_by_m, det_counts_by_m, raw_im
+            )
+    rec_tier, tier_reason = classify_unit_density_tier(job, density_by_m)
+
+    measures_out: list[dict[str, Any]] = []
+    for mi, (mx0, mx1) in enumerate(job.measure_boxes):
+        gm = job.global_m_start + mi
+        measures_out.append({
+            "global_m": gm,
+            "bar_in_system": mi + 1,
+            "x0_clean": round(mx0 - job.clean_bbox_px[0], 1),
+            "x1_clean": round(mx1 - job.clean_bbox_px[0], 1),
+            "anchors": anchors_by_m.get(gm) or [],
+            "density": density_by_m.get(gm) or {},
+        })
+
+    eff_ranges_fresh = _precision_win_ranges_for_unit(job, max_bars_per_window, rec_tier, density_by_m)
+    eff_cap_fresh = (
+        (eff_ranges_fresh[0][1] - eff_ranges_fresh[0][0] + 1)
+        if (eff_ranges_fresh and rec_tier == "dense")
+        else (max_bars_per_window if rec_tier == "dense" else None)
+    )
+    reading_windows = (
+        []
+        if rec_tier == "skip"
+        else _render_zoomed_reading_windows(
+            job,
+            staves_matched,
+            anchors_by_m,
+            zoom_clean_dir,
+            anchored_dir,
+            win_ranges_override=eff_ranges_fresh,
+            hide_anchor_boxes=hide_anch_this,
+        )
+    )
+    for rw in reading_windows:
+        rw["density_summary"] = _aggregate_window_density(
+            rw.get("measures_in_window") or [], density_by_m
+        )
+        rw["recommended_tier"] = rec_tier
+
+    eco_local_ok = check_strict_local_fastpath(job, measures_out) if rec_tier != "skip" else False
+
+    unit_rec = {
+        "unit_key": job.unit_key,
+        "page_no": job.page_no,
+        "system_idx": job.system_idx,
+        "unit_idx": job.unit_idx,
+        "draft_mode": draft_mode,
+        "density_version": DENSITY_VERSION,
+        "window_plan_version": WINDOW_PLAN_VERSION,
+        "measure_boxes_sig": cur_mb_sig,
+        "max_bars_per_window": eff_cap_fresh,
+        "hide_anchor_boxes": hide_anch_this,
+        "recommended_tier": rec_tier,
+        "tier_reason": tier_reason,
+        "eco_local_eligible": eco_local_ok,
+        "staves_matched": staves_matched,
+        "measures": measures_out,
+        "reading_windows": reading_windows,
+    }
+    return unit_rec, model, cop_pipe, read_revised
+
+
+_STEP4A_WORKER_MODEL: Any = None
+_STEP4A_WORKER_PIPE: Any = None
+_STEP4A_WORKER_READ_REVISED: Any = None
+
+
+def _init_step4a_worker(threads_per_worker: int) -> None:
+    """Per-process initializer: pins PyTorch CPU thread count and loads Copista-28m once."""
+    global _STEP4A_WORKER_MODEL, _STEP4A_WORKER_PIPE, _STEP4A_WORKER_READ_REVISED
+    _ensure_copista_env()
+    try:
+        import torch
+
+        torch.set_num_threads(max(1, int(threads_per_worker)))
+    except Exception:
+        pass
+    from app.copista_adapter import _get_evidence_model
+    from copisteria import pipeline as _cop_pipe
+    from copisteria.revise import read_revised as _read_revised
+
+    _STEP4A_WORKER_MODEL = _get_evidence_model()
+    _STEP4A_WORKER_PIPE = _cop_pipe
+    _STEP4A_WORKER_READ_REVISED = _read_revised
+
+
+def _run_step4a_worker_job(
+    payload: tuple[Step4UnitJob, str, str, str, int | None, bool],
+) -> dict[str, Any]:
+    job, zoom_clean_s, anchored_s, tmp_s, max_bars_per_window, hide_tab_anchor_boxes = payload
+    unit_rec, _, _, _ = _compute_single_step4a_unit(
+        job,
+        Path(zoom_clean_s),
+        Path(anchored_s),
+        Path(tmp_s),
+        max_bars_per_window=max_bars_per_window,
+        hide_tab_anchor_boxes=hide_tab_anchor_boxes,
+        expected_slope=None,
+        model=_STEP4A_WORKER_MODEL,
+        cop_pipe=_STEP4A_WORKER_PIPE,
+        read_revised=_STEP4A_WORKER_READ_REVISED,
+    )
+    return unit_rec
+
+
 def run_step4a(
     run_dir: Path | str,
     jobs: list[Step4UnitJob],
@@ -7610,11 +7972,12 @@ def run_step4a(
     cop_pipe = None
     read_revised = None
 
-    units_out: list[dict[str, Any]] = []
+    results_by_idx: dict[int, dict[str, Any]] = {}
     computed_count = 0
     reused_count = 0
     resliced_any = False
     total_jobs = len(jobs)
+    done_count = 0
 
     def _emit_4a(done_n: int, j_obj: Step4UnitJob) -> None:
         if progress_cb is not None:
@@ -7622,35 +7985,6 @@ def run_step4a(
                 progress_cb(done_n, total_jobs, j_obj.label_zh or j_obj.canonical_instrument or j_obj.unit_key)
             except Exception:
                 pass
-
-    def _precision_win_ranges(
-        j_obj: Step4UnitJob,
-        tier_val: str = "dense",
-        density_map: dict[int, dict[str, Any]] | None = None,
-    ) -> list[tuple[int, int]] | None:
-        if max_bars_per_window is None or int(max_bars_per_window) <= 0:
-            return None
-        # Only micro-slice genuinely dense/note-heavy units into 1-2 bar windows;
-        # simple/resting units (e.g. resting top staff carrying only chord symbols) stay 1 window.
-        if tier_val != "dense":
-            return None
-        n_m = len(j_obj.measure_boxes)
-        if n_m <= 0:
-            return None
-        step = max(1, int(max_bars_per_window))
-        # Ultra-dense multi-staff bars (e.g. Ravel 32nd-note piano with >=22 notes or >=10 accidentals in a bar):
-        # slice to 1 bar per window so desktop Agents' ViewImage never blurs wide strips and never needs PIL cropping!
-        if step > 1 and density_map and j_obj.n_staves >= 2 and not j_obj.is_tab_pair:
-            max_bar_n = max((int(d.get("note_count") or 0) for d in density_map.values()), default=0)
-            max_bar_acc = max((int(d.get("det_accid_count") or 0) for d in density_map.values()), default=0)
-            if max_bar_n >= 22 or max_bar_acc >= 10:
-                step = 1
-        return [(i, min(n_m - 1, i + step - 1)) for i in range(0, n_m, step)]
-
-    def _should_hide_anchors(j_obj: Step4UnitJob) -> bool:
-        if not hide_tab_anchor_boxes:
-            return False
-        return bool(j_obj.is_tab_pair or str(j_obj.staff_type or "").strip().lower() in ("drum-kit", "tab"))
 
     _dirty_4a = False
     _units_since_flush = 0
@@ -7671,8 +8005,10 @@ def run_step4a(
         _units_since_flush = 0
         _last_flush_t = time.perf_counter()
 
-    for job_i, job in enumerate(jobs, start=1):
-        hide_anch_this = _should_hide_anchors(job)
+    # Pass 1: resolve cached units, fast re-slices, skip_all_rest, and non-neural drum/tab units immediately
+    pending_neural: list[tuple[int, Step4UnitJob]] = []
+    for idx_j, job in enumerate(jobs):
+        hide_anch_this = _should_hide_anchors_for_unit(job, hide_tab_anchor_boxes)
         cur_mb_sig = _measure_boxes_sig(job)
         if job.unit_key in cached_units:
             cu = cached_units[job.unit_key]
@@ -7687,7 +8023,7 @@ def run_step4a(
                 if density_by_m_c
                 else (str(cu.get("recommended_tier") or "dense"), str(cu.get("tier_reason") or ""))
             )
-            eff_ranges_c = _precision_win_ranges(job, live_tier, density_by_m_c)
+            eff_ranges_c = _precision_win_ranges_for_unit(job, max_bars_per_window, live_tier, density_by_m_c)
             eff_cap_for_unit = (
                 (eff_ranges_c[0][1] - eff_ranges_c[0][0] + 1)
                 if (eff_ranges_c and live_tier == "dense")
@@ -7711,9 +8047,10 @@ def run_step4a(
                 and cu.get("window_plan_version") == WINDOW_PLAN_VERSION
                 and cu.get("recommended_tier")
             ):
-                units_out.append(cu)
+                results_by_idx[idx_j] = cu
                 reused_count += 1
-                _emit_4a(job_i, job)
+                done_count += 1
+                _emit_4a(done_count, job)
                 continue
             # Fast re-slice path: Copista 4a anchors/density already exist, only tier/window-cap/overlay changed
             if (
@@ -7731,11 +8068,12 @@ def run_step4a(
                     cu_new["max_bars_per_window"] = None
                     cu_new["hide_anchor_boxes"] = hide_anch_this
                     cu_new["reading_windows"] = []
-                    units_out.append(cu_new)
+                    results_by_idx[idx_j] = cu_new
                     cached_units[job.unit_key] = cu_new
                     reused_count += 1
                     resliced_any = True
-                    _emit_4a(job_i, job)
+                    done_count += 1
+                    _emit_4a(done_count, job)
                     continue
                 anchors_by_m_c = {
                     int(m.get("global_m") or 0): list(m.get("anchors") or [])
@@ -7763,11 +8101,12 @@ def run_step4a(
                 cu_new["max_bars_per_window"] = eff_cap_for_unit
                 cu_new["hide_anchor_boxes"] = hide_anch_this
                 cu_new["reading_windows"] = rw_new
-                units_out.append(cu_new)
+                results_by_idx[idx_j] = cu_new
                 cached_units[job.unit_key] = cu_new
                 reused_count += 1
                 resliced_any = True
-                _emit_4a(job_i, job)
+                done_count += 1
+                _emit_4a(done_count, job)
                 continue
 
         if skip_all_rest and job.all_rest and job.unit_trust != "weak" and not (bool(getattr(job, "band_extension", False)) and int(job.unit_idx) == 1):
@@ -7813,226 +8152,129 @@ def run_step4a(
                 ],
                 "reading_windows": [],
             }
-            units_out.append(unit_rec)
+            results_by_idx[idx_j] = unit_rec
             cached_units[job.unit_key] = unit_rec
             computed_count += 1
-            _emit_4a(job_i, job)
+            _dirty_4a = True
+            done_count += 1
+            _emit_4a(done_count, job)
             continue
 
-        raw_im = Image.open(job.clean_path).convert("L")
-        bypass_drum = is_drum_kit_job(job)
-        bypass_tab = is_tab_only_job(job)
-
-        if bypass_drum or bypass_tab:
-            draft_mode = "drum_kit_vlm_direct" if bypass_drum else "tab_vlm_direct"
-            staves_matched = [
-                {
-                    "staff_local_idx": st.staff_local_idx,
-                    "staff_id": st.staff_id,
-                    "copista_staff_idx": None,
-                    "y0_clean": round(st.y0 - job.clean_bbox_px[1], 2),
-                    "y1_clean": round(st.y1 - job.clean_bbox_px[1], 2),
-                    "sp": round(st.sp, 2),
-                    "prior_clef": st.clef,
-                    "prior_fifths": st.key_fifths,
-                    "staff_lines": int(getattr(st, "staff_lines", 5) or (job.tab_lines if bypass_tab and job.tab_lines else 5)),
-                    "detected_clef": None,
-                    "clef_events": [],
-                }
-                for st in job.staves
-            ]
-            anchors = []
-            det_counts_by_m = {}
-        else:
-            if model is None:
-                from app.copista_adapter import _get_evidence_model
-                from copisteria import pipeline as _cop_pipe
-                from copisteria.revise import read_revised as _read_revised
-
-                model = _get_evidence_model()
-                cop_pipe = _cop_pipe
-                read_revised = _read_revised
-
-            avg_sp = sum(st.sp for st in job.staves) / max(1, len(job.staves))
-            scale = 1.0
-            if avg_sp > 0 and avg_sp < 13.5:
-                scale = min(1.85, 15.0 / avg_sp)
-            if raw_im.width * scale < 1500:
-                scale = max(scale, min(2.0, 1600.0 / max(1, raw_im.width)))
-
-            omr_w = max(1, int(round(raw_im.width * scale)))
-            omr_h = max(1, int(round(raw_im.height * scale)))
-            omr_im = raw_im.resize((omr_w, omr_h), Image.Resampling.LANCZOS) if abs(scale - 1.0) > 1e-3 else raw_im
-
-            pad_x = 60
-            pad_y = max(110, int(round(omr_h * 0.25)))
-            canvas = Image.new("L", (omr_w + 2 * pad_x, omr_h + 2 * pad_y), 255)
-            canvas.paste(omr_im, (pad_x, pad_y))
-            tmp_png = tmp_dir / f"{job.unit_key}.png"
-            for _sc_old in tmp_dir.glob(f"{tmp_png.stem}.*"):
-                try:
-                    _sc_old.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            canvas.save(tmp_png)
-
-            try:
-                dets, cands, feats = cop_pipe.inputs(tmp_png, model)
-                det_counts_by_m = _collect_det_symbol_counts(job, dets, scale, pad_x, pad_y)
-                if str(job.staff_type or "").lower() == "1-line":
-                    draft_mode = "percussion_dets"
-                    staves_matched, anchors = _extract_1line_percussion_anchors(job, dets, scale, pad_x, pad_y)
-                else:
-                    draft_mode = "copista_5line"
-                    rd_res = read_revised(
-                        dets,
-                        canvas.width,
-                        canvas.height,
-                        model,
-                        device="cpu",
-                        attention=False,
-                        image=canvas,
-                        cands=cands,
-                        feats=feats,
-                    )
-                    _p_slopes = [
-                        float(_sm_p["y0_slope"])
-                        for _u_p in units_out
-                        if int(_u_p.get("page_no") or 0) == int(job.page_no)
-                        for _sm_p in (_u_p.get("staves_matched") or [])
-                        if isinstance(_sm_p, dict)
-                        and _sm_p.get("y0_slope") is not None
-                        and int(_sm_p.get("staff_lines") or 5) == 5
-                    ]
-                    _exp_slope = float(np.median(_p_slopes)) if len(_p_slopes) >= 3 else None
-                    staves_matched, anchors = _extract_5line_anchors(
-                        job, rd_res, scale, pad_x, pad_y, dets=dets, expected_slope=_exp_slope
-                    )
-                    if is_tab_pair_job(job):
-                        draft_mode = "copista_5line_plus_tab"
-                        tab_local_idxs = {
-                            st.staff_local_idx
-                            for st in job.staves
-                            if str(st.clef or "").strip().upper() == "TAB" or int(getattr(st, "staff_lines", 5) or 5) != 5
-                        }
-                        if tab_local_idxs:
-                            anchors = [a for a in anchors if int(a.get("staff") or 1) not in tab_local_idxs]
-            finally:
-                for tmp_f in tmp_dir.glob(f"{job.unit_key}.*"):
-                    try:
-                        tmp_f.unlink()
-                    except OSError:
-                        pass
-
-        anchors_by_m: dict[int, list[dict[str, Any]]] = {}
-        for a in anchors:
-            anchors_by_m.setdefault(int(a["global_m"]), []).append(a)
-
-        density_by_m = _compute_measure_density_metrics(
-            job, staves_matched, anchors_by_m, det_counts_by_m, raw_im
-        )
-        if draft_mode == "copista_5line" and model is not None:
-            _rescued = _rescue_dense_measures_with_copista(
+        if is_drum_kit_job(job) or is_tab_only_job(job):
+            unit_rec, model, cop_pipe, read_revised = _compute_single_step4a_unit(
                 job,
-                raw_im,
-                staves_matched,
-                anchors_by_m,
-                density_by_m,
-                int(omr_w),
-                model,
-                cop_pipe,
-                read_revised,
-                tmp_dir,
-            )
-            if _rescued:
-                density_by_m = _compute_measure_density_metrics(
-                    job, staves_matched, anchors_by_m, det_counts_by_m, raw_im
-                )
-            _hb_rescued = _incremental_halfbar_rescan_dense_measures(
-                job,
-                raw_im,
-                staves_matched,
-                anchors_by_m,
-                det_counts_by_m,
-                density_by_m,
-                float(scale),
-                model,
-                cop_pipe,
-                tmp_dir,
-            )
-            if _hb_rescued:
-                density_by_m = _compute_measure_density_metrics(
-                    job, staves_matched, anchors_by_m, det_counts_by_m, raw_im
-                )
-        rec_tier, tier_reason = classify_unit_density_tier(job, density_by_m)
-
-        measures_out: list[dict[str, Any]] = []
-        for mi, (mx0, mx1) in enumerate(job.measure_boxes):
-            gm = job.global_m_start + mi
-            measures_out.append({
-                "global_m": gm,
-                "bar_in_system": mi + 1,
-                "x0_clean": round(mx0 - job.clean_bbox_px[0], 1),
-                "x1_clean": round(mx1 - job.clean_bbox_px[0], 1),
-                "anchors": anchors_by_m.get(gm) or [],
-                "density": density_by_m.get(gm) or {},
-            })
-
-        eff_ranges_fresh = _precision_win_ranges(job, rec_tier, density_by_m)
-        eff_cap_fresh = (
-            (eff_ranges_fresh[0][1] - eff_ranges_fresh[0][0] + 1)
-            if (eff_ranges_fresh and rec_tier == "dense")
-            else (max_bars_per_window if rec_tier == "dense" else None)
-        )
-        reading_windows = (
-            []
-            if rec_tier == "skip"
-            else _render_zoomed_reading_windows(
-                job,
-                staves_matched,
-                anchors_by_m,
                 zoom_clean_dir,
                 anchored_dir,
-                win_ranges_override=eff_ranges_fresh,
-                hide_anchor_boxes=hide_anch_this,
+                tmp_dir,
+                max_bars_per_window=max_bars_per_window,
+                hide_tab_anchor_boxes=hide_tab_anchor_boxes,
+                expected_slope=None,
+                model=model,
+                cop_pipe=cop_pipe,
+                read_revised=read_revised,
             )
-        )
-        for rw in reading_windows:
-            rw["density_summary"] = _aggregate_window_density(
-                rw.get("measures_in_window") or [], density_by_m
+            results_by_idx[idx_j] = unit_rec
+            cached_units[job.unit_key] = unit_rec
+            computed_count += 1
+            _dirty_4a = True
+            done_count += 1
+            _emit_4a(done_count, job)
+            continue
+
+        pending_neural.append((idx_j, job))
+
+    # Pass 2: run Copista-28m neural units (multi-process CPU pool for >=6 units, sequential otherwise)
+    workers_used = 1
+    if pending_neural:
+        n_workers, threads_per_worker = _choose_step4a_workers(len(pending_neural))
+        remaining_seq: list[tuple[int, Step4UnitJob]] = []
+        if n_workers >= 2:
+            from concurrent.futures import ProcessPoolExecutor, as_completed
+
+            workers_used = n_workers
+            try:
+                with ProcessPoolExecutor(
+                    max_workers=n_workers,
+                    initializer=_init_step4a_worker,
+                    initargs=(threads_per_worker,),
+                ) as pool:
+                    fut_map = {
+                        pool.submit(
+                            _run_step4a_worker_job,
+                            (
+                                job,
+                                str(zoom_clean_dir),
+                                str(anchored_dir),
+                                str(tmp_dir),
+                                max_bars_per_window,
+                                hide_tab_anchor_boxes,
+                            ),
+                        ): (idx_j, job)
+                        for idx_j, job in pending_neural
+                    }
+                    for fut in as_completed(fut_map):
+                        idx_j, job = fut_map[fut]
+                        try:
+                            unit_rec = fut.result()
+                        except Exception as _e_w:  # noqa: BLE001
+                            print(
+                                f"[step4a] 并行子进程处理 {job.unit_key} 失败，回退主进程重试："
+                                f"{type(_e_w).__name__}: {_e_w}"
+                            )
+                            remaining_seq.append((idx_j, job))
+                            continue
+                        results_by_idx[idx_j] = unit_rec
+                        cached_units[job.unit_key] = unit_rec
+                        computed_count += 1
+                        _dirty_4a = True
+                        _units_since_flush += 1
+                        done_count += 1
+                        _emit_4a(done_count, job)
+                        if _units_since_flush >= 4 or (time.perf_counter() - _last_flush_t) >= 5.0:
+                            _flush_step4a_checkpoint()
+            except Exception as _e_pool:  # noqa: BLE001
+                print(
+                    f"[step4a] 多进程池启动失败，自动回退单进程模式：{type(_e_pool).__name__}: {_e_pool}"
+                )
+                workers_used = 1
+                remaining_seq = [(idx_j, job) for idx_j, job in pending_neural if idx_j not in results_by_idx]
+        else:
+            remaining_seq = pending_neural
+
+        for idx_j, job in remaining_seq:
+            _p_slopes = [
+                float(_sm_p["y0_slope"])
+                for _u_p in results_by_idx.values()
+                if int(_u_p.get("page_no") or 0) == int(job.page_no)
+                for _sm_p in (_u_p.get("staves_matched") or [])
+                if isinstance(_sm_p, dict)
+                and _sm_p.get("y0_slope") is not None
+                and int(_sm_p.get("staff_lines") or 5) == 5
+            ]
+            _exp_slope = float(np.median(_p_slopes)) if len(_p_slopes) >= 3 else None
+            unit_rec, model, cop_pipe, read_revised = _compute_single_step4a_unit(
+                job,
+                zoom_clean_dir,
+                anchored_dir,
+                tmp_dir,
+                max_bars_per_window=max_bars_per_window,
+                hide_tab_anchor_boxes=hide_tab_anchor_boxes,
+                expected_slope=_exp_slope,
+                model=model,
+                cop_pipe=cop_pipe,
+                read_revised=read_revised,
             )
-            rw["recommended_tier"] = rec_tier
+            results_by_idx[idx_j] = unit_rec
+            cached_units[job.unit_key] = unit_rec
+            computed_count += 1
+            _dirty_4a = True
+            _units_since_flush += 1
+            done_count += 1
+            _emit_4a(done_count, job)
+            if _units_since_flush >= 4 or (time.perf_counter() - _last_flush_t) >= 5.0:
+                _flush_step4a_checkpoint()
 
-        eco_local_ok = check_strict_local_fastpath(job, measures_out) if rec_tier != "skip" else False
-
-        unit_rec = {
-            "unit_key": job.unit_key,
-            "page_no": job.page_no,
-            "system_idx": job.system_idx,
-            "unit_idx": job.unit_idx,
-            "draft_mode": draft_mode,
-            "density_version": DENSITY_VERSION,
-            "window_plan_version": WINDOW_PLAN_VERSION,
-            "measure_boxes_sig": cur_mb_sig,
-            "max_bars_per_window": eff_cap_fresh,
-            "hide_anchor_boxes": hide_anch_this,
-            "recommended_tier": rec_tier,
-            "tier_reason": tier_reason,
-            "eco_local_eligible": eco_local_ok,
-            "staves_matched": staves_matched,
-            "measures": measures_out,
-            "reading_windows": reading_windows,
-        }
-        units_out.append(unit_rec)
-        cached_units[job.unit_key] = unit_rec
-        computed_count += 1
-        _dirty_4a = True
-        _units_since_flush += 1
-        _emit_4a(job_i, job)
-
-        # Throttle full-file checkpoint writes (every 4 units or >=5s) to cut Windows I/O lock contention
-        if _units_since_flush >= 4 or (time.perf_counter() - _last_flush_t) >= 5.0:
-            _flush_step4a_checkpoint()
+    units_out: list[dict[str, Any]] = [results_by_idx[i] for i in range(len(jobs)) if i in results_by_idx]
 
     _jobs_by_uk_4a = {j.unit_key: j for j in jobs}
     _s2_meta_4a = (load_json_if_exists(Path(run_dir) / "step2_roster.json") or {}).get("metadata") or {}
@@ -8078,6 +8320,7 @@ def run_step4a(
         "units_total": len(units_out),
         "units_computed": computed_count,
         "units_reused": reused_count,
+        "workers_used": workers_used,
         "tier_counts": tier_counts,
         "reading_windows_total": sum(len(u.get("reading_windows") or []) for u in units_out),
         "anchors_total": sum(len(m.get("anchors") or []) for u in units_out for m in (u.get("measures") or [])),

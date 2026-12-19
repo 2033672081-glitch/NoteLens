@@ -382,16 +382,53 @@ def _is_jazz_horn_job(job: Step4UnitJob) -> bool:
     return any(k in probe for k in ("trumpet", "trombone", "sax", "flugelhorn", "cornet", "小号", "长号", "萨克斯"))
 
 
+CONTEMPORARY_MUSICXML_PROMPT_ADDENDUM = (
+    "CONTEMPORARY / EXTENDED NOTATION MODE (MusicXML 4.0 FULL — OPT-IN ACTIVE): "
+    "Transcribe ONLY symbols visibly printed on the image (never invent techniques). "
+    "For an unfamiliar contemporary symbol or playing technique, you may run AT MOST 1 web lookup per symbol type "
+    "to verify its standard MusicXML 4.0 / SMuFL meaning (NEVER search this piece's score/MIDI or guess notes from composer style). "
+    "Available MusicXML 4.0 extended fields: "
+    "(1) Feathered beams: event `beam_fan`: \"accel\"|\"rit\" on the first note of the feathered group; "
+    "(2) Full 41-value microtone accidentals: `accidental` accepts all W3C MusicXML 4.0 values "
+    "(`quarter-sharp`, `quarter-flat`, `three-quarters-sharp`, `three-quarters-flat`, `sharp-up`, `sharp-down`, "
+    "`flat-up`, `flat-down`, `natural-up`, `natural-down`, `double-sharp-up/down`, `flat-flat-up/down`, `arrow-up/down`, "
+    "`triple-sharp`, `triple-flat`, `slash-quarter-sharp`, `slash-sharp`, `slash-flat`, `double-slash-flat`, "
+    "`sharp-1/2/3/5`, `flat-1/2/3/4`, `sori`, `koron`, `other`) + optional float `alter` (e.g. `0.5`, `-0.5`, `0.25`) + `accidental_smufl`; "
+    "(3) Custom noteheads & SMuFL: `notehead` (28 standard shapes or `other`) + `notehead_smufl` + `notehead_text`; "
+    "(4) Nested tuplets: `tuplets`: `[{\"actual\":5,\"normal\":4,\"number\":1,\"action\":\"start\"}, {\"actual\":3,\"normal\":2,\"number\":2,\"action\":\"start\"}]`; "
+    "(5) Laissez vibrer / non-arpeggiate / ornament accidentals: `ties`: `[\"let-ring\"]` (or `let_ring:true`), `non_arpeggiate`: `\"top\"|\"bottom\"`, `accidental_mark`, `ornament_accidental`; "
+    "(6) Extended articulations/ornaments/technical/notations: `soft-accent`, `breath-mark`/`caesura` dicts (`{\"type\":\"breath-mark\",\"value\":\"salzedo\"}`), "
+    "`other-articulation`/`other-ornament`/`other-technical`/`other_notation` with `smufl`; "
+    "ornaments `delayed-inverted-turn`, `vertical-turn`, `inverted-vertical-turn`, `shake`, `haydn`; "
+    "glissando/slide dicts `{\"type\":\"start\"|\"stop\",\"line_type\":\"solid\"|\"dashed\"|\"dotted\"|\"wavy\",\"text\":\"...\"}`; "
+    "technical `harmonic` (`harmonic_type`: `natural`|`artificial`, `harmonic_pitch`: `base-pitch`|`touching-pitch`|`sounding-pitch`), "
+    "`fingernails`, `golpe`, `barre`, `brass-bend`, `flip`, `smear`, `half-muted`, `harmon-mute`, `hole` (`hole_type`/`hole_closed`/`hole_shape`), `arrow`, `handbell`; "
+    "(7) Extended directions: `bracket` (`bracket_type`, `line_end`, `line_type`, `text`), `harp_pedals`, `damp`, `damp_all`, `eyeglasses`, `staff_divide` (`down`|`up`|`up-down`), "
+    "`words` with `enclosure` (`rectangle`|`square`|`oval`|`circle`|...), `principal_voice` (`Hauptstimme`/`Nebenstimme`), `string_mute` (`on`/`off`), "
+    "`percussion` (`beater`/`stick`/`membrane`/`metal`/`wood`/`pitched`/`glass`/`effect`/`other-percussion`), "
+    "`scordatura`, `accordion_registration`, `symbol` (`smufl`), `other_direction` (`text`/`smufl`), complex `metronome` (`metronome_notes_left`, `metronome_notes_right`); "
+    "(8) Extended meters, keys, staves & timed bars: additive/compound `time_sig` (`\"4+4+3/16\"`, `\"2/4+3/8\"`), irrational meters (`\"5/12\"`, `\"2/6\"`), "
+    "unmetered `time_sig: \"senza-misura\"` (or `senza_misura: true`), interchangeable/special meters (`{\"time_sig\":\"3/4\",\"interchangeable\":\"6/8\",\"symbol\":\"single-number\"}`), "
+    "polytonal/polymetric `staff_keys`/`staff_times`, non-traditional/microtonal `custom_key: [{\"step\":\"F\",\"alter\":0.5,\"accidental\":\"quarter-sharp\"}]`, "
+    "clef `none`/`jianpu` (plus `size\":\"cue\"`/`after_barline:true`), `staff_type` (`ossia`/`cue`/`editorial`) & `line_details`, "
+    "mid-bar `barline_before`/`barline_after` (`location=\"middle\"`, `dashed`/`tick`/`short`), barline `fermata`/`segno`/`coda`/`wavy_line`, "
+    "inverted `fermata` (`{\"type\":\"inverted\"}`), dashed/dotted `slurs`/`ties` (`line_type`), `beat_repeat`, dotted `tuplet` (`normal_dots`), "
+    "extended note types (`maxima`/`long`/`512th`/`1024th`), `tremolo_smufl` (Z-roll), note-level `dynamics`, vocal `lyrics` (`laughing:true`/`humming:true`), "
+    "`play_ipa`/`semi_pitched` (`high`..`very-low`), `figured_bass`, and timed free bars (`duration_seconds`: `8`, optional `duration_seconds_text`: `\"ca. 8\\\"\"`)."
+)
+
+
 def build_track_and_band_prompt_addenda(job: Step4UnitJob) -> str:
     """Build 3-tier dynamic OMR prompt addenda:
     - Tier 1 (Universal): compact shorthand rules (%/multi-rest/rehearsal/cue/D.S./Coda).
     - Tier 2 (Per-Track-Type): ONLY injected for matching instrument/staff type (Drum Kit, TAB, Guitar/Bass, Brass).
-    - Tier 3 (Strict band_extension=True): Top-staff mandatory harmonies, Japanese F4 Drum prior, Band/Jazz comping & shorthand."""
+    - Tier 3 (Strict opt-in): band_extension=True (Band/Jazz priors) and contemporary_extension=True (MusicXML 4.0 extended notation)."""
     parts: list[str] = []
     drum_kit = is_drum_kit_job(job)
     tab_only = is_tab_only_job(job)
     tab_pair = is_tab_pair_job(job)
     band_on = bool(getattr(job, "band_extension", False))
+    contemp_on = bool(getattr(job, "contemporary_extension", False))
 
     # Tier 1 — Universal compact engraving shorthand (benefits both classical and Band/Jazz scores)
     parts.append(
@@ -458,14 +495,19 @@ def build_track_and_band_prompt_addenda(job: Step4UnitJob) -> str:
     if band_on:
         if int(job.unit_idx) == 1:
             parts.append(
-                "BAND TOP-STAFF CHORD SYMBOLS (MANDATORY): Extract EVERY chord symbol printed above the staff — INCLUDING on whole-rest measures! — "
+                "BAND TOP-STAFF CHORD SYMBOLS & FRET DIAGRAMS (MANDATORY): Extract EVERY chord symbol printed above the staff — INCLUDING on whole-rest measures! — "
                 "into measure.harmonies[] as [{\"chord\": \"Em-6\", \"beat\": 1}, {\"chord\": \"E7+9\", \"beat\": 3}] (preserve exact spelling like Em-6, E7+9, Cm7-5, F△7, D/F#, N.C.). "
+                "When a guitar/ukulele chord fret grid diagram is printed above a chord symbol, attach `frame`: "
+                "{\"frame_strings\":6,\"frame_frets\":4,\"first_fret\":1,\"frame_notes\":[{\"string\":6,\"fret\":0},{\"string\":5,\"fret\":2,\"fingering\":\"2\",\"barre\":\"start\"}]}. "
                 "NEVER put chord symbols into lyrics or drop chords on resting bars!"
             )
         parts.append(
             "BAND/JAZZ STYLE PRIOR: Preserve Swing/Shuffle/Straight 8ths tempo feel directions, comping slash notation ('slash_notation'), "
             "timbre labels (Dist./Clean/Overdrive/Slap/Organ/Strings/E.P.), and Japanese shorthand (C/Cho., H.C., ブラッシング, ブリッジ・ミュート) verbatim."
         )
+
+    if contemp_on:
+        parts.append(CONTEMPORARY_MUSICXML_PROMPT_ADDENDUM)
 
     return "\n".join(parts) + "\n"
 
@@ -544,6 +586,8 @@ def _build_window_prompt(
         ctx["is_tab_pair"] = is_tab_pair_job(job)
         ctx["tab_lines"] = int(getattr(job, "tab_lines", 0) or 0)
         ctx["band_extension"] = bool(getattr(job, "band_extension", False))
+    if bool(getattr(job, "contemporary_extension", False)):
+        ctx["contemporary_extension"] = True
 
     vlm_direct_no_anchors = is_drum_kit_job(job) or is_tab_only_job(job)
     if vlm_direct_no_anchors:
@@ -612,8 +656,10 @@ def _build_window_prompt(
             )
         if btrem_ms:
             tremolo_alert += (
-                f"SINGLE-NOTE TREMOLO ALERT (Step 4a detected bTrem in {', '.join(btrem_ms)}): "
-                "Verify slashed stems/notes on Image 1 and emit tremolo:1|2|3 (tremolo_type:'single', or 'start'/'stop' if beams actually bridge two notes).\n"
+                f"TREMOLO CHECK (Step 4a detected tremolo bars in {', '.join(btrem_ms)} — Copista often confuses piano two-chord alternating tremolos with single-note bTrem!): "
+                "Inspect Image 1 closely: if tremolo bars sit BETWEEN two alternating notes/chords, emit BOTH at their printed full-span notehead type "
+                "(e.g. two 'half' chords for 2 beats) with tremolo:3, tremolo_type:'start' on the 1st and tremolo_type:'stop' on the 2nd (auto-halved 2:1); "
+                "ONLY use tremolo_type:'single' when slashes cut across a single standalone stem.\n"
             )
 
     return (

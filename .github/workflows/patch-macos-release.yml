@@ -52,6 +52,11 @@ jobs:
           echo "Syncing pure-source files from HEAD (leaving runtime/ and signed NoteLens.app untouched) ..."
           # Sync app/ source (preserve bundled soundfonts inside app/static/soundfonts)
           rsync -a --exclude='static/soundfonts/' --exclude='__pycache__/' app/ "$STAGE/app/"
+          # Sync vendor/bachi inference source (preserve bundled weights/ inside vendor/bachi/weights)
+          if [ -d vendor/bachi ]; then
+            mkdir -p "$STAGE/vendor/bachi"
+            rsync -a --exclude='weights/' --exclude='__pycache__/' vendor/bachi/ "$STAGE/vendor/bachi/"
+          fi
           # Sync docs, READMEs, tests, agent_skill
           cp -f README.md README_ZH.md README_JA.md "$STAGE/"
           rsync -a --delete docs/ "$STAGE/docs/"

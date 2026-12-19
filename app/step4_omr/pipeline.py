@@ -529,6 +529,7 @@ def compile_preview_musicxml(
             "staff_lines": eff_staff_lines,
             "staves": init_staves,
             "transpose": trans_cfg,
+            "contemporary_extension": bool(first_job.contemporary_extension),
             "measures": all_ms,
         }
         part_specs_all.append(spec)
@@ -562,6 +563,7 @@ def compile_preview_musicxml(
         full_meta = {
             "title": str(meta2.get("title") or "").strip(),
             "composer": meta2.get("composer_visible") or "",
+            "contemporary_extension": any(bool(s.get("contemporary_extension")) for s in part_specs_all),
         }
         full_xml, full_report = build_multipart_musicxml(
             full_meta, part_specs_all, normalize_playback_terms=normalize_playback_terms, layout_plan=full_lp

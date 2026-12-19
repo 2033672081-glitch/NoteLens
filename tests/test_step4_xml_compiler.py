@@ -829,7 +829,9 @@ def test_instrument_timbre_registry_and_large_orchestra_no_channel_collision() -
         assert ch is not None and ch != "10", f"Invalid midi-channel on {sp.get('id')}: {ch}"
         port_ch_pairs.append((dev.get("port"), ch))
     assert len(port_ch_pairs) == 18 and len(set(port_ch_pairs)) == 18, f"Channel collision: {port_ch_pairs}"
-    assert rb.find(".//score-part[@id='P1']/score-instrument/ensemble") is not None
+    assert rb.find(".//score-part[@id='P1']/score-instrument/ensemble") is None
+    assert rb.findtext(".//score-part[@id='P1']/score-instrument/instrument-name") == "Violin I"
+    assert rb.findtext(".//score-part[@id='P1']/midi-instrument/midi-program") == "41"
     p6_prog = rb.findtext(".//score-part[@id='P6']/midi-instrument/midi-program")
     assert p6_prog == "47", p6_prog
 

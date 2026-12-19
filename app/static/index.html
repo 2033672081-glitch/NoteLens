@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/css/tokens.css?v=spatial2" />
   <link rel="stylesheet" href="/static/css/spatial-shell.css?v=spatial5" />
   <link rel="stylesheet" href="/static/css/spatial-views.css?v=spatial23" />
+  <link rel="stylesheet" href="/static/css/step6_harmony.css?v=17" />
 </head>
 <body>
   <div class="sp-shell">
@@ -16,6 +17,7 @@
     <nav class="sp-glass sp-capsule" aria-label="Workflow">
       <button id="tabBtnImport" class="sp-c-btn active" type="button" data-tip="首页与新建转录" aria-label="首页与新建转录"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></button>
       <button id="tabBtnPreview" class="sp-c-btn" type="button" data-tip="看谱与原谱对照" aria-label="看谱与原谱对照"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></button>
+      <button id="tabBtnHarmony" class="sp-c-btn" type="button" data-tip="和声分析（第 6 步）" aria-label="和声分析"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19h16"/><path d="M6 15V9"/><path d="M10 15V5"/><path d="M14 15v-4"/><path d="M18 15V7"/></svg></button>
       <button id="tabBtnRoster" class="sp-c-btn" type="button" data-tip="声部名册（专家校准）" aria-label="声部名册（专家校准）"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></button>
       <button id="tabBtnSlice" class="sp-c-btn" type="button" data-tip="切片与网格（专家校准）" aria-label="切片与网格（专家校准）"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></button>
       <button id="tabBtnRead" class="sp-c-btn" type="button" data-tip="识谱与导出（专家校准）" aria-label="识谱与导出（专家校准）"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></button>
@@ -154,6 +156,14 @@
                           <span class="sp-bu-field-hint">含吉他六线谱或架子鼓时开启</span>
                         </div>
                         <input id="rosterBandExtCb" type="checkbox" role="switch" class="sp-switch-input" />
+                        <span class="sp-switch-track" aria-hidden="true"><span class="sp-switch-thumb"></span></span>
+                      </label>
+                      <label class="sp-bu-band" for="rosterContempExtCb">
+                        <div class="sp-bu-field-meta">
+                          <span class="sp-bu-field-lbl">现代技法</span>
+                          <span class="sp-bu-field-hint">含微分音、羽毛符杠等当代记谱时开启</span>
+                        </div>
+                        <input id="rosterContempExtCb" type="checkbox" role="switch" class="sp-switch-input" />
                         <span class="sp-switch-track" aria-hidden="true"><span class="sp-switch-thumb"></span></span>
                       </label>
                     </div>
@@ -726,9 +736,203 @@
             </div>
 
             <div class="spi-foot">
+              <button id="previewOpenHarmonyBtn" type="button" class="secondary spi-polish-btn"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19h16"/><path d="M6 15V9"/><path d="M10 15V5"/><path d="M14 15v-4"/><path d="M18 15V7"/></svg> 进入和声分析</button>
               <button id="previewPolishToggleBtn" type="button" class="secondary spi-polish-btn"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg> 圈选错音与 AI 精修</button>
               <a id="mapDownloadBtn" class="dl-btn primary hidden" download="merged.musicxml"><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> 导出 MusicXML 4.0 总谱</a>
               <button id="exportPreviewMidiBtn" type="button" class="dl-btn secondary hidden" disabled><svg class="sp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg> 导出 MIDI (.mid)</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- ===== View 6: 交互式和声分析工作台 (Step 6) ===== -->
+      <div id="tabHarmony" class="hidden">
+        <div class="sp-studio-panes">
+          <div class="sp-studio-left">
+            <section class="sp-glass sp-score-board" style="padding:0;gap:0;">
+              <div class="h6-toolbar">
+                <button id="h6SyncRunBtn" type="button" class="secondary btn-sm">同步当前任务总谱</button>
+                <button id="h6UploadBtn" type="button" class="secondary btn-sm">上传 MusicXML</button>
+                <input id="h6FileInput" type="file" accept=".musicxml,.xml,.mxl" class="hidden" />
+                <select id="h6SavedSelect" aria-label="已存和声分析">
+                  <option value="">打开已存分析记录...</option>
+                </select>
+                <select id="h6ExampleSelect" aria-label="内置样例乐谱">
+                  <option value="">选择内置样例快速体验...</option>
+                </select>
+                <select id="h6StyleSelect" aria-label="和声体系">
+                  <option value="classical" selected>古典与浪漫（功能和声）</option>
+                  <option value="modern">其他 / 现代综合（印象派・流行・爵士）</option>
+                </select>
+                <select id="h6KeyGranSelect" aria-label="调性粒度">
+                  <option value="macro" selected>宏观调性（去瞬时离调）</option>
+                  <option value="fine">细粒度局部调性</option>
+                </select>
+                <div id="h6GranSeg" class="h6-seg" role="group" aria-label="和声节奏粒度">
+                  <button type="button" class="h6-seg-btn" data-gran="fine">精细</button>
+                  <button type="button" class="h6-seg-btn active" data-gran="standard">标准</button>
+                  <button type="button" class="h6-seg-btn" data-gran="compact">精简</button>
+                </div>
+                <button id="h6AnalyzeBtn" type="button" class="btn-primary btn-sm">开始分析</button>
+              </div>
+
+              <div class="h6-status-row">
+                <span id="h6StatusText">选择当前任务总谱、上传本地 MusicXML，或从内置样例挑一首开始和声分析。</span>
+                <span id="h6EnginePill" class="h6-engine-pill">检测引擎状态...</span>
+              </div>
+
+              <div id="h6StageWrap" class="h6-stage-wrap">
+                <div class="sub" style="margin:auto;text-align:center;max-width:420px;line-height:1.7;">
+                  <div style="font-size:14px;font-weight:700;color:var(--sp-ink-700);margin-bottom:6px;">交互式和声分析工作台</div>
+                  <div>载入总谱后，在五线谱正下方按音头对齐展示局部调性长条、功能级数、可选 T/S/D 与绝对和弦标记，右侧实时联动大号和弦走带与文字解析。</div>
+                </div>
+              </div>
+            </section>
+
+            <div class="sp-glass sp-transport">
+              <button id="h6PlayBtn" type="button" class="sp-play-btn" disabled title="播放 / 暂停" aria-label="播放"><svg class="sp-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>
+              <button id="h6StopBtn" type="button" class="sp-stop-btn" disabled title="停止" aria-label="停止"><svg class="sp-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+              <span id="h6TimeLabel">00:00 / 00:00</span>
+              <span class="sp-t-sep" aria-hidden="true"></span>
+              <div class="preview-zoom-bar" title="调整缩放比例（10% - 400%），支持 Ctrl+滚轮缩放，点击百分比恢复 100%">
+                <button id="h6ZoomOutBtn" type="button" class="preview-zoom-btn" aria-label="缩小">−</button>
+                <input id="h6ZoomRange" class="preview-zoom-range" type="range" min="10" max="400" step="5" value="100" />
+                <button id="h6ZoomInBtn" type="button" class="preview-zoom-btn" aria-label="放大">+</button>
+                <span id="h6ZoomLabel" class="preview-zoom-val" style="cursor:pointer;">100%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Fixed Right Dedicated Harmony Progression & Commentary Stage (Video-Style Large Display) -->
+          <aside class="sp-glass h6-live-stage" id="h6LiveStagePane">
+            <div class="h6-stage-hd">
+              <div class="h6-stage-hd-left">
+                <strong>和声进行与解析</strong>
+                <span id="h6LiveMeasBadge" class="h6-live-meas-pill">第 1 小节</span>
+              </div>
+              <button id="h6SettingsToggleBtn" type="button" class="secondary btn-sm h6-settings-btn" title="展开 / 收起图层与复核设置">⚙ 图层设置</button>
+            </div>
+
+            <!-- Hero Live Chord + Symbol Change Tape -->
+            <div id="h6HeroCard" class="h6-hero-card">
+              <div class="h6-hero-meta">
+                <span id="h6HeroForm" class="h6-comm-form-pill hidden"></span>
+                <span id="h6HeroKey" class="h6-hero-key-pill">待载入</span>
+                <span id="h6HeroBeat" class="h6-hero-beat">m.1</span>
+              </div>
+              <div class="h6-hero-main">
+                <div id="h6HeroRoman" class="h6-hero-roman">—</div>
+                <div class="h6-hero-right">
+                  <div id="h6HeroSym" class="h6-hero-sym">载入总谱查看和声</div>
+                  <div id="h6HeroFunc" class="h6-hero-func"></div>
+                </div>
+              </div>
+              <div class="h6-prog-wrap">
+                <div class="h6-prog-hd">
+                  <span class="h6-prog-lbl">和声进行走带</span>
+                  <span id="h6ProgCount" class="h6-prog-count">—</span>
+                </div>
+                <div class="h6-prog-track" aria-hidden="true">
+                  <div id="h6ProgFill" class="h6-prog-fill"></div>
+                </div>
+                <div id="h6ProgTape" class="h6-prog-tape"></div>
+              </div>
+            </div>
+
+            <!-- Large Active Passage & Measure Commentary Spotlight -->
+            <div id="h6LiveCommBox" class="h6-live-comm-box">
+              <div id="h6LivePassageHead" class="h6-live-p-head hidden">
+                <strong id="h6CommPassageTitle" class="h6-live-p-title"></strong>
+                <span id="h6CommPassageKey" class="h6-comm-key-pill"></span>
+              </div>
+              <div id="h6CommPassageIntro" class="h6-live-p-intro hidden"></div>
+
+              <div id="h6LiveNoteSpotlight" class="h6-live-note-spot hidden">
+                <div class="h6-live-note-hd">
+                  <span id="h6CommNoteRange" class="h6-comm-note-badge"></span>
+                  <div class="h6-comm-nav">
+                    <button id="h6CommPrevBtn" type="button" class="h6-comm-nav-btn" title="上一条和声说明">‹</button>
+                    <button id="h6CommNextBtn" type="button" class="h6-comm-nav-btn" title="下一条和声说明">›</button>
+                  </div>
+                </div>
+                <div id="h6CommNoteText" class="h6-live-note-text"></div>
+              </div>
+            </div>
+
+            <!-- Scrollable Full Timeline of Passages & Notes -->
+            <div class="h6-outline-section">
+              <div class="h6-inspector-tabs" role="tablist">
+                <button id="h6TabCommBtn" type="button" class="h6-itab-btn active" data-itab="comm">全曲解说目录</button>
+                <button id="h6TabSuspBtn" type="button" class="h6-itab-btn" data-itab="susp">疑难片段</button>
+              </div>
+              <div id="h6CommList" class="h6-comm-list">
+                <div class="sub" style="font-size:12px;">暂无文字解说；可点击下方「外部 Agent 分析（免 API）」生成曲式、段落导语与逐节说明</div>
+              </div>
+              <div id="h6SuspList" class="h6-susp-list hidden">
+                <div class="sub" style="font-size:12px;">完成分析后自动标出低贴合/罕见进行片段</div>
+              </div>
+            </div>
+
+            <div class="h6-stage-foot">
+              <button id="h6AgentAuditBtn" type="button" class="btn-primary" disabled>外部 Agent 分析（免 API）</button>
+            </div>
+          </aside>
+
+          <!-- Collapsible Slide-Over Settings & Layer Controls Drawer (Closed by Default) -->
+          <div id="h6SettingsBackdrop" class="h6-drawer-backdrop hidden" aria-hidden="true"></div>
+          <aside class="sp-glass h6-settings-drawer" id="h6SettingsDrawer" aria-label="和声图层与高级设置" aria-hidden="true">
+            <div class="spi-hd">
+              <strong>图层与分析设置</strong>
+              <button id="h6SettingsCloseBtn" type="button" class="secondary btn-sm" aria-label="收起设置">收起 ×</button>
+            </div>
+
+            <div>
+              <div class="spi-lbl">分析概览</div>
+              <div id="h6MetricsBox">
+                <div class="sub" style="font-size:12px;">完成分析后显示轨数、小节数、和弦与调性段数</div>
+              </div>
+            </div>
+
+            <div>
+              <div class="spi-lbl">显示图层</div>
+              <div class="h6-layer-list">
+                <label class="h6-toggle-row">
+                  <span>局部调性长条（点击可改调）</span>
+                  <input id="h6ToggleKeyRibbon" type="checkbox" checked />
+                </label>
+                <label class="h6-toggle-row">
+                  <span>功能级数（罗马数字）</span>
+                  <input id="h6ToggleRoman" type="checkbox" checked />
+                </label>
+                <label class="h6-toggle-row">
+                  <span>T / S / D 功能标记层</span>
+                  <input id="h6ToggleTsd" type="checkbox" />
+                </label>
+                <label class="h6-toggle-row">
+                  <span>绝对和弦标记（原谱拼写）</span>
+                  <input id="h6ToggleSymbol" type="checkbox" checked />
+                </label>
+                <label class="h6-toggle-row">
+                  <span>右侧实时和声解析栏</span>
+                  <input id="h6ToggleCommentary" type="checkbox" checked />
+                </label>
+                <div class="h6-toggle-row" style="cursor:default;">
+                  <span>七和弦转位记法</span>
+                  <div id="h6NotationSeg" class="h6-seg" role="group" aria-label="转位记法">
+                    <button type="button" class="h6-seg-btn active" data-not="western">欧美 V⁴₂</button>
+                    <button type="button" class="h6-seg-btn" data-not="sposobin">斯波索宾 V₂</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="spi-foot" style="margin-top:auto;">
+              <button id="h6AuditBtn" type="button" class="secondary" disabled>API 自动复核 (0)</button>
+              <div id="h6ReportActions" style="display:none;grid-template-columns:1fr 1fr;gap:6px;">
+                <a id="h6ExportReportHtmlBtn" class="dl-btn secondary" target="_blank" rel="noopener">分析报告 HTML</a>
+                <a id="h6ExportReportPdfBtn" class="dl-btn primary">下载报告 PDF</a>
+              </div>
+              <a id="h6ExportJsonBtn" class="dl-btn secondary hidden" download="harmony.json">导出和声 JSON</a>
             </div>
           </aside>
         </div>
@@ -973,6 +1177,59 @@
     </div>
   </div>
 
+  <!-- ===== 第 6 步和声分析：行内编辑弹窗 & 外部 Agent 复核弹窗 ===== -->
+  <div id="h6EditModal" class="h6-pop-mask hidden" role="dialog" aria-modal="true" aria-label="微调和声或调性">
+    <div class="h6-pop-card">
+      <div class="row-between">
+        <strong id="h6EditModalTitle" style="font-size:14px;">微调和声</strong>
+      </div>
+      <div id="h6EditModalBody"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+        <button id="h6EditCancelBtn" type="button" class="secondary btn-sm">取消</button>
+        <button id="h6EditSaveBtn" type="button" class="btn-primary btn-sm">保存并更新</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="h6AuditModal" class="h6-pop-mask hidden" role="dialog" aria-modal="true" aria-label="外部 Agent 疑难片段复核">
+    <div class="h6-pop-card" style="width:min(720px,96vw);">
+      <div class="row-between">
+        <strong style="font-size:14px;">外部 Agent 和声分析与解说（免 API）</strong>
+      </div>
+      <div id="h6AuditModalHint" class="sub" style="font-size:12px;">无需消耗 API 余额：任选下方「桌面 Agent 一键接管」或「网页免费大模型复制粘贴」即可完成复核。</div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span style="font-size:12px;font-weight:700;color:var(--sp-teal-700);">方式 1：桌面端 Agent 一键接管（完整步骤已写入本地 handoff_task.md，复制下方短口令即可）</span>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button id="h6AuditCopyHandoffBtn" type="button" class="btn-primary btn-sm">复制一键口令</button>
+          <button id="h6AuditRefreshBtn" type="button" class="secondary btn-sm">刷新同步结果</button>
+        </div>
+      </div>
+      <textarea id="h6AuditHandoffBox" rows="4" readonly style="font-family:monospace;font-size:11.5px;background:#f4fbfb;"></textarea>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;font-weight:700;color:var(--sp-ink-700);">方式 2：网页免费大模型（自动分批防超字数）</span>
+          <select id="h6AuditBatchSelect" style="font-size:11.5px;padding:2px 6px;border-radius:6px;border:1px solid var(--sp-border,#cbd5e1);background:#fff;"></select>
+          <span id="h6AuditCharBadge" style="font-size:11px;padding:2px 7px;border-radius:999px;background:#e6f4ea;color:#137333;font-weight:600;"></span>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button id="h6AuditCopyBtn" type="button" class="secondary btn-sm">复制当前批</button>
+          <button id="h6AuditDownloadBtn" type="button" class="secondary btn-sm">下载完整 .txt</button>
+        </div>
+      </div>
+      <textarea id="h6AuditDossierBox" rows="6" readonly style="font-family:monospace;font-size:11.5px;"></textarea>
+      <textarea id="h6AuditPatchInput" rows="4" placeholder='粘贴网页大模型返回的 JSON（支持现代模式 {"events": [...]} 或古典补丁 {"patches": [...]}，可直接带 ```json 代码块）' style="font-family:monospace;font-size:11.5px;"></textarea>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span id="h6AuditBatchStatus" class="sub" style="font-size:11.5px;"></span>
+        <div style="display:flex;gap:8px;">
+          <button id="h6AuditCloseBtn" type="button" class="secondary btn-sm">关闭</button>
+          <button id="h6AuditApplyBtn" type="button" class="btn-primary btn-sm">解析并应用当前批</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/vendor/webmscore/webmscore.js"></script>
   <script>
     let currentJobId = null;
@@ -1078,6 +1335,7 @@
       _styleStepPill("tabBtnSlice", st.hasStep3);
       _styleStepPill("tabBtnRead", st.hasStep4 || st.hasStep5);
       _styleStepPill("tabBtnPreview", st.hasStep5 || Boolean(currentJobId));
+      _styleStepPill("tabBtnHarmony", st.hasStep5 || Boolean(currentJobId));
 
       if ($("tabRosterEmptyHint")) $("tabRosterEmptyHint").style.display = st.hasStep2 ? "none" : "block";
       if ($("rosterPlanBBody")) $("rosterPlanBBody").style.display = st.hasStep2 ? "flex" : "none";
@@ -1129,6 +1387,7 @@
         slice: "slice",
         read: "read",
         preview: "preview",
+        harmony: "harmony",
       };
       const norm = aliasMap[String(tab || "import").toLowerCase()] || "import";
       const isImport = norm === "import";
@@ -1136,21 +1395,27 @@
       const isSlice = norm === "slice";
       const isRead = norm === "read";
       const isPreview = norm === "preview";
+      const isHarmony = norm === "harmony";
 
       if ($("tabImport")) $("tabImport").classList.toggle("hidden", !isImport);
       if ($("tabRoster")) $("tabRoster").classList.toggle("hidden", !isRoster);
       if ($("tabSlice")) $("tabSlice").classList.toggle("hidden", !isSlice);
       if ($("tabRead")) $("tabRead").classList.toggle("hidden", !isRead);
       if ($("tabPreview")) $("tabPreview").classList.toggle("hidden", !isPreview);
+      if ($("tabHarmony")) $("tabHarmony").classList.toggle("hidden", !isHarmony);
 
       if ($("tabBtnImport")) $("tabBtnImport").classList.toggle("active", isImport);
       if ($("tabBtnRoster")) $("tabBtnRoster").classList.toggle("active", isRoster);
       if ($("tabBtnSlice")) $("tabBtnSlice").classList.toggle("active", isSlice);
       if ($("tabBtnRead")) $("tabBtnRead").classList.toggle("active", isRead);
       if ($("tabBtnPreview")) $("tabBtnPreview").classList.toggle("active", isPreview);
+      if ($("tabBtnHarmony")) $("tabBtnHarmony").classList.toggle("active", isHarmony);
 
       document.body.dataset.view = norm;
 
+      if (!isHarmony && window.NoteLensStep6 && typeof window.NoteLensStep6.stopPlayback === "function") {
+        window.NoteLensStep6.stopPlayback();
+      }
       const activeRid = rosterCurrentRunId || rosterStep3RunId || rosterStep4RunId;
       if (isSlice && activeRid && (!rosterStep3Layout || rosterStep3RunId !== activeRid)) {
         await loadRosterStep3(activeRid, true);
@@ -1167,6 +1432,9 @@
           await syncPreviewWithActiveRun();
         }
       }
+      if (isHarmony && window.NoteLensStep6 && typeof window.NoteLensStep6.onEnterTab === "function") {
+        window.NoteLensStep6.onEnterTab(opts || {});
+      }
     }
 
     if ($("tabBtnImport")) $("tabBtnImport").addEventListener("click", () => switchTab("import"));
@@ -1174,6 +1442,10 @@
     if ($("tabBtnSlice")) $("tabBtnSlice").addEventListener("click", () => switchTab("slice"));
     if ($("tabBtnRead")) $("tabBtnRead").addEventListener("click", () => switchTab("read"));
     if ($("tabBtnPreview")) $("tabBtnPreview").addEventListener("click", () => switchTab("preview"));
+    if ($("tabBtnHarmony")) $("tabBtnHarmony").addEventListener("click", () => switchTab("harmony"));
+    if ($("previewOpenHarmonyBtn")) {
+      $("previewOpenHarmonyBtn").addEventListener("click", () => switchTab("harmony", { autoSync: true }));
+    }
 
     let llmPresets = {};
     let llmLastPresetKey = "";
@@ -3041,6 +3313,9 @@
         }
         if ($("rosterBandExtCb") && $("rosterBandExtCb").checked) {
           fd.append("band_extension", "1");
+        }
+        if ($("rosterContempExtCb") && $("rosterContempExtCb").checked) {
+          fd.append("contemporary_extension", "1");
         }
         const res = await fetch("/api/llm/roster/run", { method: "POST", body: fd });
         const data = await res.json();
@@ -6715,9 +6990,12 @@
       previewStaffMeta = staffMeta;
 
       const scrollW = Math.max(4000, measureCount * 900 + 2000);
-      const scrollH = Math.max(2000, partCount * 260 + 500);
+      const totalStaves = Math.max(partCount, staffLabels.length);
+      const scrollH = Math.max(2200, totalStaves * 380 + 700);
 
-      xml = normalizeCrossStaffVoicesForScroll(stripBogusScoreTitleXml(xml))
+      // Keep cross-staff voices & beams intact so Pure Score scroll and Step 6 Harmony scroll
+      // match Side-by-Side Compare visually (no voice splitting / beam stripping).
+      xml = stripBogusScoreTitleXml(xml)
         .replace(/<print\b[^>]*\/>/gi, "")
         .replace(/<print\b[^>]*>[\s\S]*?<\/print>/gi, "")
         .replace(/(<measure\b[^>]*?)\s+width="[^"]*"/gi, "$1")
@@ -9780,6 +10058,7 @@
             const f = $u("rosterPdfInput") && $u("rosterPdfInput").files && $u("rosterPdfInput").files[0];
             let pages = (($u("rosterPagesInput") && $u("rosterPagesInput").value) || "").trim();
             const band = Boolean($u("rosterBandExtCb") && $u("rosterBandExtCb").checked);
+            const contemp = Boolean($u("rosterContempExtCb") && $u("rosterContempExtCb").checked);
             const curLang = (window.IKAYAS_I18N && window.IKAYAS_I18N.lang) || "zh-CN";
             const csId = (typeof camscannerEnhancedFileId !== "undefined" && camscannerEnhancedFileId) ? camscannerEnhancedFileId : "";
             let resolvedPath = "";
@@ -9795,7 +10074,14 @@
               resolvedPath = stData.path;
               if (typeof stData.effective_pages === "string") pages = stData.effective_pages;
             }
-            const qs = new URLSearchParams({ profile: homeAgentProfile, pages, band: band ? "true" : "false", filename: resolvedPath, lang: curLang });
+            const qs = new URLSearchParams({
+              profile: homeAgentProfile,
+              pages,
+              band: band ? "true" : "false",
+              contemporary: contemp ? "true" : "false",
+              filename: resolvedPath,
+              lang: curLang,
+            });
             const resp = await fetch(`/api/agent/full-pipeline-prompt?${qs.toString()}`);
             const data = await resp.json();
             if (!resp.ok || !data.ok || !data.prompt) throw new Error(data.error || data.detail || "生成提示词失败");
@@ -10565,6 +10851,7 @@
       }
     })();
   </script>
+  <script src="/static/js/step6_harmony.js?v=18"></script>
   <script src="/static/js/spatial-ambient.js?v=spatial6"></script>
   <script src="/static/i18n.js?v=7"></script>
 </body>

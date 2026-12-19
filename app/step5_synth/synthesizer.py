@@ -854,6 +854,687 @@ def _convert_part_spec_to_concert_pitch(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Phase 5.3b: Score-Wide Deterministic Bar Split (k*bar_q) & Underfull Merge
+# ---------------------------------------------------------------------------
+_PRINTABLE_Q_SPECS: tuple[tuple[Fraction, str, int], ...] = (
+    (Fraction(8, 1), "breve", 0),
+    (Fraction(6, 1), "whole", 1),
+    (Fraction(4, 1), "whole", 0),
+    (Fraction(3, 1), "half", 1),
+    (Fraction(2, 1), "half", 0),
+    (Fraction(7, 4), "quarter", 2),
+    (Fraction(3, 2), "quarter", 1),
+    (Fraction(1, 1), "quarter", 0),
+    (Fraction(7, 8), "eighth", 2),
+    (Fraction(3, 4), "eighth", 1),
+    (Fraction(1, 2), "eighth", 0),
+    (Fraction(3, 8), "16th", 1),
+    (Fraction(1, 4), "16th", 0),
+    (Fraction(3, 16), "32nd", 1),
+    (Fraction(1, 8), "32nd", 0),
+    (Fraction(1, 16), "64th", 0),
+)
+
+
+def _decompose_quarters_to_printable(q: Fraction, *, max_pieces: int = 3) -> list[tuple[str, int]] | None:
+    """Decompose an exact positive quarter duration into 1..max_pieces standard printable (type, dots) pairs."""
+    if q <= 0:
+        return None
+    rem = q
+    out: list[tuple[str, int]] = []
+    for unit_q, ntype, dots in _PRINTABLE_Q_SPECS:
+        while rem >= unit_q and len(out) < max_pieces:
+            out.append((ntype, dots))
+            rem -= unit_q
+        if rem == 0:
+            break
+    return out if rem == 0 and out else None
+
+
+def _is_structural_barline(bl: Any) -> bool:
+    if not bl:
+        return False
+    if isinstance(bl, str):
+        return bl.strip().lower() not in ("", "regular")
+    if isinstance(bl, dict):
+        if bl.get("repeat"):
+            return True
+        bs = str(bl.get("bar_style") or bl.get("style") or "regular").strip().lower()
+        return bs not in ("", "regular")
+    return True
+
+
+def _is_pure_mrest_voice(v: dict[str, Any]) -> bool:
+    evs = v.get("events") or []
+    return len(evs) == 1 and str(evs[0].get("kind") or "").lower() == "measure_rest"
+
+
+def _voice_total_quarters(v: dict[str, Any]) -> Fraction:
+    t = Fraction(0)
+    for ev in v.get("events") or []:
+        if ev.get("chord") or ev.get("grace"):
+            continue
+        t += event_quarters(ev)
+    return t
+
+
+def _clear_stale_beat_issues(m: dict[str, Any], codes: set[str]) -> None:
+    ver = m.get("verification")
+    if not isinstance(ver, dict):
+        return
+    issues = ver.get("issues")
+    if isinstance(issues, list):
+        kept = [it for it in issues if not (isinstance(it, dict) and str(it.get("code") or "") in codes)]
+        ver["issues"] = kept
+        ver["hard_errors"] = sum(1 for it in kept if isinstance(it, dict) and it.get("severity") == "hard")
+
+
+def _make_split_event_piece(
+    ev: dict[str, Any],
+    ntype: str,
+    dots: int,
+    *,
+    is_first: bool,
+    is_last: bool,
+    is_chord_sibling: bool = False,
+) -> dict[str, Any]:
+    piece = copy.deepcopy(ev)
+    piece["type"] = ntype
+    piece["dur"] = ntype
+    piece["dots"] = dots
+    piece.pop("beams", None)
+    kind = str(piece.get("kind") or "note").lower()
+    if kind == "note":
+        orig_ties = [str(t).strip().lower() for t in (ev.get("ties") or []) if str(t).strip()]
+        new_ties: list[str] = []
+        if is_first:
+            if "stop" in orig_ties:
+                new_ties.append("stop")
+            if not is_last:
+                new_ties.append("start")
+            elif "start" in orig_ties:
+                new_ties.append("start")
+        elif is_last:
+            new_ties.append("stop")
+            if "start" in orig_ties:
+                new_ties.append("start")
+        else:
+            new_ties = ["stop", "start"]
+        piece["ties"] = new_ties
+    if not is_first:
+        piece.pop("directions_before", None)
+        piece.pop("articulations", None)
+        piece.pop("lyric", None)
+        piece.pop("lyrics", None)
+        if piece.get("slurs"):
+            piece["slurs"] = [
+                sl for sl in piece["slurs"]
+                if (isinstance(sl, dict) and str(sl.get("type") or "").lower() == "stop")
+                or (isinstance(sl, str) and sl.strip().lower() == "stop")
+            ]
+    if not is_last:
+        piece.pop("directions_after", None)
+        if piece.get("slurs"):
+            piece["slurs"] = [
+                sl for sl in piece["slurs"]
+                if (isinstance(sl, dict) and str(sl.get("type") or "").lower() == "start")
+                or (isinstance(sl, str) and sl.strip().lower() == "start")
+            ]
+    if is_chord_sibling:
+        piece["chord"] = True
+    return piece
+
+
+def _split_voice_into_k_bars(
+    v: dict[str, Any],
+    bar_q: Fraction,
+    k: int,
+) -> list[list[dict[str, Any]]] | None:
+    """Split a voice whose events sum to exact k * bar_q into k exact bar_q event lists.
+    Cleanly splits any non-tuplet note/rest/chord straddling a barline with ties."""
+    evs = v.get("events") or []
+    buckets: list[list[dict[str, Any]]] = [[] for _ in range(k)]
+    t_cur = Fraction(0)
+    idx = 0
+    n_evs = len(evs)
+    pending_graces: list[dict[str, Any]] = []
+
+    while idx < n_evs:
+        ev = evs[idx]
+        if ev.get("grace"):
+            pending_graces.append(copy.deepcopy(ev))
+            idx += 1
+            continue
+        # Group head event + any immediately trailing chord siblings
+        chords: list[dict[str, Any]] = []
+        j = idx + 1
+        while j < n_evs and evs[j].get("chord"):
+            chords.append(evs[j])
+            j += 1
+        q = event_quarters(ev)
+        t_next = t_cur + q
+        if q <= 0:
+            b_idx = min(k - 1, max(0, int(t_cur // bar_q)))
+            buckets[b_idx].extend(pending_graces)
+            pending_graces = []
+            buckets[b_idx].append(copy.deepcopy(ev))
+            for ch in chords:
+                buckets[b_idx].append(copy.deepcopy(ch))
+            idx = j
+            continue
+
+        b_start = int(t_cur // bar_q)
+        # Largest bar index strictly overlapped by [t_cur, t_next)
+        b_end = int((t_next - Fraction(1, 1000000)) // bar_q)
+        if b_start < 0 or b_end >= k:
+            return None
+
+        if b_start == b_end:
+            buckets[b_start].extend(pending_graces)
+            pending_graces = []
+            buckets[b_start].append(copy.deepcopy(ev))
+            for ch in chords:
+                buckets[b_start].append(copy.deepcopy(ch))
+        else:
+            # Event crosses one or more barlines: refuse to split tuplets; tie-split normal notes/rests
+            if ev.get("tuplet") or ev.get("time_modification"):
+                return None
+            seg_slices: list[tuple[int, list[tuple[str, int]]]] = []
+            pos = t_cur
+            for b_i in range(b_start, b_end + 1):
+                seg_end = min(t_next, (b_i + 1) * bar_q)
+                seg_q = seg_end - pos
+                decomposed = _decompose_quarters_to_printable(seg_q)
+                if decomposed is None:
+                    return None
+                seg_slices.append((b_i, decomposed))
+                pos = seg_end
+            flat_pieces: list[tuple[int, str, int]] = [
+                (b_i, ntype, dots)
+                for b_i, parts in seg_slices
+                for ntype, dots in parts
+            ]
+            total_p = len(flat_pieces)
+            for p_i, (b_i, ntype, dots) in enumerate(flat_pieces):
+                is_first = (p_i == 0)
+                is_last = (p_i == total_p - 1)
+                if is_first and pending_graces:
+                    buckets[b_i].extend(pending_graces)
+                    pending_graces = []
+                buckets[b_i].append(
+                    _make_split_event_piece(ev, ntype, dots, is_first=is_first, is_last=is_last, is_chord_sibling=False)
+                )
+                for ch in chords:
+                    buckets[b_i].append(
+                        _make_split_event_piece(ch, ntype, dots, is_first=is_first, is_last=is_last, is_chord_sibling=True)
+                    )
+
+        t_cur = t_next
+        idx = j
+
+    if pending_graces:
+        buckets[k - 1].extend(pending_graces)
+
+    # Verify every bucket sums cleanly to exact bar_q
+    for b_evs in buckets:
+        bt = Fraction(0)
+        for e in b_evs:
+            if e.get("chord") or e.get("grace"):
+                continue
+            bt += event_quarters(e)
+        if bt != bar_q:
+            return None
+    return buckets
+
+
+def _remap_step3_layout_for_bar_ops(
+    step3_doc: dict[str, Any] | None,
+    bar_ops: list[tuple[str, list[int], list[int]]],
+) -> dict[str, Any] | None:
+    """Update a copy of Step 3 layout pages/systems/measure_boxes to stay aligned with split/merged global_ms."""
+    if not isinstance(step3_doc, dict) or not bar_ops:
+        return step3_doc
+    op_by_first_gm: dict[int, tuple[str, list[int], list[int]]] = {
+        orig_gms[0]: (op_kind, orig_gms, new_gms)
+        for op_kind, orig_gms, new_gms in bar_ops
+        if orig_gms
+    }
+    out_doc = copy.deepcopy(step3_doc)
+    for pg in out_doc.get("pages") or []:
+        for sy in pg.get("systems") or []:
+            s_gm0 = int(sy.get("global_m_start") or 0)
+            s_gm1 = int(sy.get("global_m_end") or 0)
+            if s_gm0 <= 0 or s_gm1 < s_gm0:
+                continue
+            old_boxes = list(sy.get("measure_boxes") or [])
+            new_boxes: list[list[float]] = []
+            new_gms_sys: list[int] = []
+            cur_gm = s_gm0
+            while cur_gm <= s_gm1:
+                rel = cur_gm - s_gm0
+                box = old_boxes[rel] if rel < len(old_boxes) else None
+                op = op_by_first_gm.get(cur_gm)
+                if op is None:
+                    new_gms_sys.append(cur_gm)
+                    if box is not None:
+                        new_boxes.append(list(box))
+                    cur_gm += 1
+                    continue
+                op_kind, orig_gms, new_gms = op
+                if op_kind == "split":
+                    k = len(new_gms)
+                    new_gms_sys.extend(new_gms)
+                    if box is not None and len(box) >= 2 and k >= 1:
+                        x0, x1 = float(box[0]), float(box[1])
+                        w_step = (x1 - x0) / float(k)
+                        for ki in range(k):
+                            new_boxes.append([round(x0 + ki * w_step, 2), round(x0 + (ki + 1) * w_step, 2)])
+                    cur_gm += 1
+                elif op_kind == "merge" and len(orig_gms) == 2 and (cur_gm + 1) <= s_gm1:
+                    rel2 = rel + 1
+                    box2 = old_boxes[rel2] if rel2 < len(old_boxes) else None
+                    new_gms_sys.extend(new_gms)
+                    if box is not None and box2 is not None and len(box) >= 2 and len(box2) >= 2:
+                        new_boxes.append([float(box[0]), float(box2[1])])
+                    elif box is not None:
+                        new_boxes.append(list(box))
+                    cur_gm += 2
+                else:
+                    new_gms_sys.extend(new_gms)
+                    if box is not None:
+                        new_boxes.append(list(box))
+                    cur_gm += len(orig_gms)
+            if new_gms_sys:
+                sy["global_m_start"] = new_gms_sys[0]
+                sy["global_m_end"] = new_gms_sys[-1]
+                sy["measure_count"] = len(new_gms_sys)
+                if new_boxes:
+                    sy["measure_boxes"] = new_boxes
+    return out_doc
+
+
+def _normalize_global_measure_structure(
+    part_specs_all: list[dict[str, Any]],
+    step3_layout_doc: dict[str, Any] | None,
+    sys_end_gms: set[int],
+    skeleton: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any], list[int]]:
+    """Score-wide deterministic bar-structure normalizer run in lockstep across ALL parts before compilation:
+      1) Split k*expected_q overfull measures (k=2,3,4) where EVERY active part unanimously sums to exact k*bar_q
+         and splits cleanly at bar boundaries (tie-splitting any non-tuplet notes straddling a barline).
+      2) Merge adjacent underfull pairs (m, m+1) inside the same system with no structural barline/meter/key
+         change between them when EVERY active part/voice unanimously satisfies dur(m) + dur(m+1) == bar_q.
+      3) Renumber all parts sequentially and remap step3_layout_doc & skeleton global_dirs_by_gm in lockstep.
+    """
+    n_parts = len(part_specs_all)
+    if n_parts == 0:
+        return step3_layout_doc, {"split_count": 0, "merged_count": 0, "splits": [], "merges": []}, []
+
+    n_bars = len(part_specs_all[0].get("measures") or [])
+    if n_bars == 0 or any(len(sp.get("measures") or []) != n_bars for sp in part_specs_all):
+        gms_cur = [int(m.get("global_m") or (i + 1)) for i, m in enumerate(part_specs_all[0].get("measures") or [])]
+        return step3_layout_doc, {"split_count": 0, "merged_count": 0, "splits": [], "merges": []}, gms_cur
+
+    orig_gms = [int(m.get("global_m") or (i + 1)) for i, m in enumerate(part_specs_all[0]["measures"])]
+    start_gm = orig_gms[0]
+
+    # Precompute active consensus (ts_str, bar_q) per index across all parts
+    active_ts_by_idx: list[tuple[str | None, Fraction | None]] = []
+    cur_ts_str: str | None = None
+    cur_bar_q: Fraction | None = None
+    for idx in range(n_bars):
+        for sp in part_specs_all:
+            raw_ts = str(sp["measures"][idx].get("time_sig") or "").strip()
+            if raw_ts:
+                pts = parse_time_sig(raw_ts)
+                if pts is not None:
+                    cur_ts_str = f"{pts[0]}/{pts[1]}"
+                    cur_bar_q = pts[2]
+                    break
+        active_ts_by_idx.append((cur_ts_str, cur_bar_q))
+
+    new_measures_per_part: list[list[dict[str, Any]]] = [[] for _ in range(n_parts)]
+    bar_ops: list[tuple[str, list[int], list[int]]] = []
+    splits_log: list[dict[str, Any]] = []
+    merges_log: list[dict[str, Any]] = []
+    next_gm = start_gm
+
+    def _try_split_at(idx: int) -> tuple[int, list[list[dict[str, Any]]]] | None:
+        ts_str, bar_q = active_ts_by_idx[idx]
+        if bar_q is None or bar_q <= 0:
+            return None
+        for sp in part_specs_all:
+            m = sp["measures"][idx]
+            ver = m.get("verification") if isinstance(m.get("verification"), dict) else {}
+            if m.get("unmeasured") or ver.get("trust_guard_applied"):
+                return None
+
+        # Detect unanimous integer factor k in {2, 3, 4} across all active (non-rest) parts
+        active_ks: set[int] = set()
+        for sp in part_specs_all:
+            m = sp["measures"][idx]
+            if m.get("_step5_padded_rest") or _is_measure_all_rest(m):
+                continue
+            voices = [v for v in (m.get("voices") or []) if isinstance(v, dict)]
+            non_mrest_qs = [_voice_total_quarters(v) for v in voices if not _is_pure_mrest_voice(v)]
+            if not non_mrest_qs:
+                continue
+            part_max_q = max(non_mrest_qs)
+            matched_k = None
+            for cand_k in (2, 3, 4):
+                if part_max_q == cand_k * bar_q:
+                    matched_k = cand_k
+                    break
+            if matched_k is None:
+                return None
+            active_ks.add(matched_k)
+
+        if len(active_ks) != 1:
+            return None
+        k = next(iter(active_ks))
+
+        # Build exact split measures for every part (abort cleanly if ANY voice cannot split accurately)
+        per_part_split: list[list[dict[str, Any]]] = []
+        for sp in part_specs_all:
+            m = sp["measures"][idx]
+            n_st = int(sp.get("n_staves") or 1)
+            if m.get("_step5_padded_rest") or _is_measure_all_rest(m):
+                pieces_p: list[dict[str, Any]] = []
+                for ki in range(k):
+                    mc = copy.deepcopy(m)
+                    mc["voices"] = [
+                        {
+                            "voice": (st_i - 1) * 4 + 1,
+                            "default_staff": st_i,
+                            "events": [{"kind": "measure_rest", "staff": st_i}],
+                        }
+                        for st_i in range(1, n_st + 1)
+                    ]
+                    if ki > 0:
+                        mc["left_barline"] = None
+                        mc["header_directions"] = []
+                        mc["attributes_changes"] = []
+                        if ts_str and not mc.get("time_sig"):
+                            mc["time_sig"] = ts_str
+                    if ki < k - 1:
+                        mc["right_barline"] = "regular"
+                    _clear_stale_beat_issues(mc, {"suspected_missed_barline", "beat_overfull"})
+                    pieces_p.append(mc)
+                per_part_split.append(pieces_p)
+                continue
+
+            voices = [v for v in (m.get("voices") or []) if isinstance(v, dict)]
+            if not voices:
+                return None
+            voice_buckets_by_bar: list[list[dict[str, Any]]] = [[] for _ in range(k)]
+            for v in voices:
+                if _is_pure_mrest_voice(v):
+                    for ki in range(k):
+                        voice_buckets_by_bar[ki].append(copy.deepcopy(v))
+                    continue
+                vq = _voice_total_quarters(v)
+                if vq == k * bar_q:
+                    sp_evs = _split_voice_into_k_bars(v, bar_q, k)
+                    if sp_evs is None:
+                        return None
+                    for ki in range(k):
+                        vc = copy.deepcopy(v)
+                        vc["events"] = sp_evs[ki]
+                        voice_buckets_by_bar[ki].append(vc)
+                elif vq == bar_q:
+                    # Secondary voice active only on bar 0 (or single-bar rest inside a k*bar_q measure)
+                    st_v = int(v.get("default_staff") or 1)
+                    is_rest_only_v = all(
+                        str(e.get("kind") or "note").lower() in ("rest", "measure_rest")
+                        for e in (v.get("events") or [])
+                    )
+                    if is_rest_only_v:
+                        for ki in range(k):
+                            voice_buckets_by_bar[ki].append({
+                                "voice": int(v.get("voice") or ((st_v - 1) * 4 + 1)),
+                                "default_staff": st_v,
+                                "events": [{"kind": "measure_rest", "staff": st_v}],
+                            })
+                    else:
+                        voice_buckets_by_bar[0].append(copy.deepcopy(v))
+                else:
+                    return None
+
+            pieces_p = []
+            for ki in range(k):
+                mc = copy.deepcopy(m)
+                if ki > 0:
+                    mc["left_barline"] = None
+                    mc["header_directions"] = []
+                    mc["attributes_changes"] = []
+                    if ts_str and not mc.get("time_sig"):
+                        mc["time_sig"] = ts_str
+                else:
+                    mc["attributes_changes"] = [
+                        a for a in (mc.get("attributes_changes") or [])
+                        if isinstance(a, dict) and int(a.get("at_event_idx") or 0) == 0
+                    ]
+                if ki < k - 1:
+                    mc["right_barline"] = "regular"
+                mc["voices"] = voice_buckets_by_bar[ki]
+                # Ensure every staff has at least 1 voice on every split bar
+                if n_st > 1:
+                    used_st = {int(v.get("default_staff") or 1) for v in mc["voices"]}
+                    for st_i in range(1, n_st + 1):
+                        if st_i not in used_st:
+                            mc["voices"].append({
+                                "voice": (st_i - 1) * 4 + 1,
+                                "default_staff": st_i,
+                                "events": [{"kind": "measure_rest", "staff": st_i}],
+                            })
+                _clear_stale_beat_issues(mc, {"suspected_missed_barline", "beat_overfull"})
+                pieces_p.append(mc)
+            per_part_split.append(pieces_p)
+
+        return k, per_part_split
+
+    def _try_merge_pair(idx: int) -> list[dict[str, Any]] | None:
+        if idx + 1 >= n_bars:
+            return None
+        gm_a = orig_gms[idx]
+        # Never merge across a system or page break
+        if gm_a in sys_end_gms:
+            return None
+        ts_a, bar_q_a = active_ts_by_idx[idx]
+        ts_b, bar_q_b = active_ts_by_idx[idx + 1]
+        if bar_q_a is None or bar_q_a <= 0 or bar_q_b != bar_q_a:
+            return None
+
+        any_active_merge = False
+        merged_per_part: list[dict[str, Any]] = []
+
+        for sp in part_specs_all:
+            m_a = sp["measures"][idx]
+            m_b = sp["measures"][idx + 1]
+            ver_a = m_a.get("verification") if isinstance(m_a.get("verification"), dict) else {}
+            ver_b = m_b.get("verification") if isinstance(m_b.get("verification"), dict) else {}
+            if m_a.get("unmeasured") or m_b.get("unmeasured") or ver_a.get("trust_guard_applied") or ver_b.get("trust_guard_applied"):
+                return None
+            # Reject if a structural barline or bar-start key/time change sits between m_a and m_b
+            if _is_structural_barline(m_a.get("right_barline")) or _is_structural_barline(m_b.get("left_barline")):
+                return None
+            if m_b.get("time_sig") and ts_a:
+                pts_b = parse_time_sig(m_b.get("time_sig"))
+                if pts_b is not None and f"{pts_b[0]}/{pts_b[1]}" != ts_a:
+                    return None
+            for ac in m_b.get("attributes_changes") or []:
+                if isinstance(ac, dict) and int(ac.get("at_event_idx") or 0) == 0:
+                    if ac.get("fifths") is not None or ac.get("key_fifths") is not None or ac.get("custom_key"):
+                        return None
+
+            rest_a = bool(m_a.get("_step5_padded_rest") or _is_measure_all_rest(m_a))
+            rest_b = bool(m_b.get("_step5_padded_rest") or _is_measure_all_rest(m_b))
+            if rest_a and rest_b:
+                # Both bars are pure rest/mrest — wait: if both are explicit underfull rests summing to bar_q,
+                # still allow merge; if both are measure_rest, merge into 1 measure_rest!
+                m_c = copy.deepcopy(m_a)
+                m_c["right_barline"] = copy.deepcopy(m_b.get("right_barline"))
+                n_st = int(sp.get("n_staves") or 1)
+                m_c["voices"] = [
+                    {
+                        "voice": (st_i - 1) * 4 + 1,
+                        "default_staff": st_i,
+                        "events": [{"kind": "measure_rest", "staff": st_i}],
+                    }
+                    for st_i in range(1, n_st + 1)
+                ]
+                _clear_stale_beat_issues(m_c, {"beat_underfull"})
+                merged_per_part.append(m_c)
+                continue
+
+            vs_a = {(int(v.get("voice") or 1), int(v.get("default_staff") or 1)): v for v in (m_a.get("voices") or []) if isinstance(v, dict)}
+            vs_b = {(int(v.get("voice") or 1), int(v.get("default_staff") or 1)): v for v in (m_b.get("voices") or []) if isinstance(v, dict)}
+            if not vs_a or not vs_b:
+                return None
+
+            # Every voice in m_b must match a voice in m_a (no orphan secondary-only voices shifted out of sync)
+            for vk in vs_b:
+                if vk not in vs_a:
+                    return None
+
+            merged_voices: list[dict[str, Any]] = []
+            first_v_ev_offset = 0
+            for vk, va in vs_a.items():
+                vb = vs_b.get(vk)
+                if vb is None:
+                    # Secondary voice appearing only in first fragment
+                    da = _voice_total_quarters(va)
+                    if _is_pure_mrest_voice(va) or da <= 0 or da >= bar_q_a:
+                        return None
+                    merged_voices.append(copy.deepcopy(va))
+                    continue
+                if _is_pure_mrest_voice(va) or _is_pure_mrest_voice(vb):
+                    return None
+                da = _voice_total_quarters(va)
+                db = _voice_total_quarters(vb)
+                if not (da > 0 and db > 0 and da < bar_q_a and db < bar_q_a and (da + db) == bar_q_a):
+                    return None
+                any_active_merge = True
+                vc = copy.deepcopy(va)
+                evs_a = list(vc.get("events") or [])
+                evs_b = copy.deepcopy(vb.get("events") or [])
+                if first_v_ev_offset == 0:
+                    first_v_ev_offset = len(evs_a)
+                vc["events"] = evs_a + evs_b
+                merged_voices.append(vc)
+
+            m_c = copy.deepcopy(m_a)
+            m_c["right_barline"] = copy.deepcopy(m_b.get("right_barline"))
+            m_c["voices"] = merged_voices
+            # Preserve any non-duplicate header_directions and offset mid-bar attributes_changes from m_b
+            hds_a = list(m_c.get("header_directions") or [])
+            seen_hd = {repr(h) for h in hds_a}
+            for hb in m_b.get("header_directions") or []:
+                if repr(hb) not in seen_hd:
+                    hds_a.append(copy.deepcopy(hb))
+                    seen_hd.add(repr(hb))
+            m_c["header_directions"] = hds_a
+            acs = list(m_c.get("attributes_changes") or [])
+            for ac_b in m_b.get("attributes_changes") or []:
+                if isinstance(ac_b, dict):
+                    ac_copy = copy.deepcopy(ac_b)
+                    ac_copy["at_event_idx"] = int(ac_copy.get("at_event_idx") or 0) + first_v_ev_offset
+                    acs.append(ac_copy)
+            m_c["attributes_changes"] = acs
+            _clear_stale_beat_issues(m_c, {"beat_underfull"})
+            merged_per_part.append(m_c)
+
+        return merged_per_part if any_active_merge else None
+
+    idx = 0
+    while idx < n_bars:
+        split_res = _try_split_at(idx)
+        if split_res is not None:
+            k, per_part_split = split_res
+            new_gms_k = list(range(next_gm, next_gm + k))
+            for p_i in range(n_parts):
+                for ki, mc in enumerate(per_part_split[p_i]):
+                    mc["global_m"] = new_gms_k[ki]
+                    mc["number"] = new_gms_k[ki]
+                    new_measures_per_part[p_i].append(mc)
+            bar_ops.append(("split", [orig_gms[idx]], new_gms_k))
+            splits_log.append({
+                "orig_gm": orig_gms[idx],
+                "new_gms": new_gms_k,
+                "factor": k,
+                "time_sig": active_ts_by_idx[idx][0],
+            })
+            next_gm += k
+            idx += 1
+            continue
+
+        merge_res = _try_merge_pair(idx)
+        if merge_res is not None:
+            new_gm_m = next_gm
+            for p_i in range(n_parts):
+                mc = merge_res[p_i]
+                mc["global_m"] = new_gm_m
+                mc["number"] = new_gm_m
+                new_measures_per_part[p_i].append(mc)
+            bar_ops.append(("merge", [orig_gms[idx], orig_gms[idx + 1]], [new_gm_m]))
+            merges_log.append({
+                "orig_gms": [orig_gms[idx], orig_gms[idx + 1]],
+                "new_gm": new_gm_m,
+                "time_sig": active_ts_by_idx[idx][0],
+            })
+            next_gm += 1
+            idx += 2
+            continue
+
+        # Keep measure unchanged (renumbered cleanly if earlier ops shifted numbering)
+        for p_i in range(n_parts):
+            mc = part_specs_all[p_i]["measures"][idx]
+            mc["global_m"] = next_gm
+            mc["number"] = next_gm
+            new_measures_per_part[p_i].append(mc)
+        bar_ops.append(("keep", [orig_gms[idx]], [next_gm]))
+        next_gm += 1
+        idx += 1
+
+    did_change = bool(splits_log or merges_log)
+    final_gms = list(range(start_gm, next_gm))
+    if did_change:
+        for p_i, sp in enumerate(part_specs_all):
+            sp["measures"] = new_measures_per_part[p_i]
+            sp["disable_2x_bar_split"] = True
+
+        # Remap skeleton["global_dirs_by_gm"] to new measure numbers
+        old_gdirs = skeleton.get("global_dirs_by_gm") or {}
+        if old_gdirs:
+            new_gdirs: dict[int, list[dict[str, Any]]] = {}
+            for _opk, orig_list, new_list in bar_ops:
+                target_gm = new_list[0]
+                seen_k: set[str] = set()
+                bucket: list[dict[str, Any]] = []
+                for ogm in orig_list:
+                    for hd in old_gdirs.get(ogm) or []:
+                        rk = repr(hd)
+                        if rk not in seen_k:
+                            seen_k.add(rk)
+                            bucket.append(copy.deepcopy(hd))
+                if bucket:
+                    new_gdirs[target_gm] = bucket
+            skeleton["global_dirs_by_gm"] = new_gdirs
+
+        step3_layout_doc = _remap_step3_layout_for_bar_ops(step3_layout_doc, bar_ops)
+
+    norm_summary = {
+        "split_count": len(splits_log),
+        "merged_count": len(merges_log),
+        "original_measures_total": n_bars,
+        "final_measures_total": len(final_gms),
+        "splits": splits_log,
+        "merges": merges_log,
+    }
+    return step3_layout_doc, norm_summary, final_gms
+
+
+# ---------------------------------------------------------------------------
 # Main Step 5 Entry Point
 # ---------------------------------------------------------------------------
 def run_step5_synthesis(
@@ -881,6 +1562,10 @@ def run_step5_synthesis(
 
     step2, step3, jobs = load_step4_jobs(rd)
     meta2 = step2.get("metadata") or {}
+    enable_contemporary_extension = bool(
+        step3.get("contemporary_extension", step2.get("contemporary_extension", False))
+        or any(bool(getattr(j, "contemporary_extension", False)) for j in jobs)
+    )
     tracks_list = list(step2.get("tracks") or [])
     tracks_by_id = {str(t["track_id"]): t for t in tracks_list if t.get("track_id")}
     job_by_key = {j.unit_key: j for j in jobs}
@@ -1149,10 +1834,20 @@ def run_step5_synthesis(
             "staff_lines": staff_lines,
             "staves": init_staves,
             "transpose": init_tr,
-            "disable_2x_bar_split": len(expanded_tracks) > 1,
+            "disable_2x_bar_split": True,
+            "contemporary_extension": enable_contemporary_extension,
             "measures": aligned_ms,
         }
         part_specs_all.append(spec)
+
+    # Phase 5.3b: Score-wide deterministic k*bar_q split & adjacent underfull bar merge (synchronized across all parts)
+    step3_layout_doc = load_json_if_exists(rd / "step3_page_layout.json")
+    step3_layout_doc, bar_norm_summary, global_ms = _normalize_global_measure_structure(
+        part_specs_all,
+        step3_layout_doc,
+        sys_end_gms,
+        skeleton,
+    )
 
     # Phase 5.4: Compile Full Score, Concert C-Score, Individual Parts + ZIP
     from app.i18n import export_filename_tags, sanitize_filename_part
@@ -1170,6 +1865,7 @@ def run_step5_synthesis(
     full_meta = {
         "title": str(meta2.get("title") or "").strip(),
         "composer": meta2.get("composer_visible") or "",
+        "contemporary_extension": enable_contemporary_extension,
     }
     has_any_transposing = any(
         isinstance(sp.get("transpose"), dict)
@@ -1183,7 +1879,6 @@ def run_step5_synthesis(
         _ftags["transposing_score"] if has_any_transposing else _ftags["full_score"]
     )
     # Build zero-token source-faithful MusicXML 4.0 layout plan from Step 3 local geometry (Full Scores only)
-    step3_layout_doc = load_json_if_exists(rd / "step3_page_layout.json")
     full_layout_plan = build_source_layout_plan(step3_layout_doc, part_specs_all)
 
     from app.paths import fs_path
@@ -1288,6 +1983,7 @@ def run_step5_synthesis(
         "lyric_hyphens_stitched": lyric_hyphens_stitched_total,
         "midpiece_transposes_injected": midpiece_transposes_total,
         "span_adjustments": total_span_warnings,
+        "bar_structure_normalized": bar_norm_summary,
         "normalize_playback_terms": bool(normalize_playback_terms),
         "playback_terms_normalized": int(full_report.get("playback_terms_normalized") or 0),
         "playback_term_log": list(full_report.get("playback_term_log") or []),
@@ -1298,6 +1994,8 @@ def run_step5_synthesis(
             "status": full_report["status"],
             "measures_total": full_report["measures_total"],
             "measures_beat_exact": full_report["measures_beat_exact"],
+            "residual_beat_error_measures": int(full_report.get("residual_beat_error_measures") or 0),
+            "residual_beat_errors": list(full_report.get("residual_beat_errors") or []),
             "notes_and_rests": full_report["notes_and_rests"],
             "slurs_start_stop": full_report["slurs_start_stop"],
             "wedges_start_stop": full_report["wedges_start_stop"],

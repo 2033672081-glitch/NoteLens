@@ -78,7 +78,8 @@
     "cat_instrumentation": "Organico",
     "cat_blank": "Pagina bianca",
     "cat_text": "Solo testo",
-    "cat_other": "Non musicale"
+    "cat_other": "Non musicale",
+    "contemporary_ext_on": "Tecniche contemporanee: ATTIVE"
   },
   "phrases": {
     "NoteLens 乐谱识别工作台": "NoteLens Banco OMR Partiture",
@@ -532,7 +533,9 @@
     "下载缺失权重": "Scarica pesi mancanti",
     "正在检查本地权重...": "Controllo pesi locali...",
     "API Key（保存到本地 outputs，不进仓库）": "Chiave API (salvata localmente)",
-    "Base URL（选预设后自动填入，可手改）": "Base URL (modificabile)"
+    "Base URL（选预设后自动填入，可手改）": "Base URL (modificabile)",
+    "现代技法": "Tecniche contemporanee",
+    "含微分音、羽毛符杠等当代记谱时开启": "Attiva per microtoni, travature a ventaglio e notazione contemporanea"
   },
   "patterns": [
     [

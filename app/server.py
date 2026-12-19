@@ -2709,8 +2709,9 @@ async def start_roster_test(
     camscanner_file_id: str = Form(""),
     local_only: str = Form(""),
     band_extension: str = Form(""),
+    contemporary_extension: str = Form(""),
 ) -> JSONResponse:
-    """上传乐谱（PDF 或图片，或直接沿用第 1 步扫描全能王智能高清结果），后台运行第 2 步全曲乐器总表分析（支持纯本地 0 费用模式与 Band 扩展模式）。"""
+    """上传乐谱（PDF 或图片，或直接沿用第 1 步扫描全能王智能高清结果），后台运行第 2 步全曲乐器总表分析（支持纯本地 0 费用模式、Band 扩展模式与现代技法扩展模式）。"""
     import re
     import pymupdf
     from app.camscanner_mcp import get_enhanced_file
@@ -2718,6 +2719,7 @@ async def start_roster_test(
 
     use_local_only = str(local_only or "").strip().lower() in ("1", "true", "yes", "on", "local")
     use_band_ext = str(band_extension or "").strip().lower() in ("1", "true", "yes", "on", "band")
+    use_contemp_ext = str(contemporary_extension or "").strip().lower() in ("1", "true", "yes", "on", "contemporary")
     if not use_local_only:
         from app.llm_config import is_llm_configured
 
@@ -2814,6 +2816,7 @@ async def start_roster_test(
                 pages_spec=eff_pages,
                 local_only=use_local_only,
                 enable_band_extension=use_band_ext,
+                enable_contemporary_extension=use_contemp_ext,
                 mode="sequential",
                 include_left_strip=True,
                 dpi=200,
@@ -4620,6 +4623,7 @@ async def get_agent_full_pipeline_prompt(
     filename: str = "",
     pages: str = "",
     band: bool = False,
+    contemporary: bool = False,
     profile: str = "standard",
     lang: str = "",
 ) -> JSONResponse:
@@ -4633,6 +4637,7 @@ async def get_agent_full_pipeline_prompt(
         pdf_hint=str(filename or "").strip(),
         pages=str(pages or "").strip(),
         enable_band=bool(band),
+        enable_contemporary=bool(contemporary),
         profile=prof,
         lang=eff_lang,
     )
@@ -5082,4 +5087,661 @@ def api_i18n_set_lang(payload: dict = Body(default_factory=dict)) -> JSONRespons
 def api_i18n_bundle(lang: str) -> JSONResponse:
     bundle = load_locale_bundle(lang)
     return JSONResponse({"ok": True, **bundle})
+
+
+# ==================== Step 6: Harmony Analysis (Non-Destructive) ====================
+
+def _step6_public_view(analysis: dict) -> dict:
+    """Return compact UI payload without heavy pre-viterbi/pp/raw internal arrays."""
+    return {
+        k: v for k, v in analysis.items()
+        if k not in ("pre_viterbi_events", "pp_events", "raw_events", "_live_synced_files")
+    }
+
+
+def _resolve_step6_xml_from_run(run_id: str, rel_file: str = "") -> tuple[Path, str]:
+    from app.paths import fs_path
+
+    st = _resolve_roster_job(run_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="指定任务不存在")
+    out_dir = Path(st["out_dir"])
+    rel = str(rel_file or "").strip().replace("\\", "/")
+    cands: list[Path] = []
+    if rel:
+        if rel.startswith("step5/parts/"):
+            cands.append(out_dir / "step5_omr" / "parts" / Path(rel).name)
+        elif rel.startswith("step5/"):
+            cands.append(out_dir / "step5_omr" / Path(rel).name)
+        else:
+            cands.append(out_dir / "step4_omr" / Path(rel).name)
+    cands.extend([
+        out_dir / "step5_omr" / "step5_concert_score.musicxml",
+        out_dir / "step5_omr" / "step5_full_score.musicxml",
+        out_dir / "step4_omr" / "step4_merged.musicxml",
+    ])
+    # Also scan localized / titled MusicXML score outputs in step5_omr (prefer concert pitch!) and step4_omr
+    step5_dir = fs_path(out_dir / "step5_omr")
+    if step5_dir.is_dir():
+        s5_xmls = sorted(
+            [p for p in step5_dir.iterdir() if p.is_file() and p.suffix.lower() in (".musicxml", ".xml", ".mxl")],
+            key=lambda p: (
+                0 if "实音总谱" in p.name else (1 if "concert" in p.name.lower() else (2 if "总谱" in p.name else 3)),
+                -p.stat().st_mtime,
+            ),
+        )
+        cands.extend(s5_xmls)
+    step4_dir = fs_path(out_dir / "step4_omr")
+    if step4_dir.is_dir():
+        s4_xmls = sorted(
+            [p for p in step4_dir.iterdir() if p.is_file() and p.suffix.lower() in (".musicxml", ".xml", ".mxl")],
+            key=lambda p: (
+                0 if ("初稿总谱" in p.name or "merged" in p.name.lower()) else (1 if "总谱" in p.name else 2),
+                -p.stat().st_size,
+            ),
+        )
+        cands.extend(s4_xmls)
+    for c in cands:
+        fp = fs_path(c)
+        if fp.is_file():
+            return fp, str(st.get("pdf_name") or fp.stem)
+    raise HTTPException(status_code=404, detail="当前任务尚未生成可供和声分析的 MusicXML 总谱")
+
+
+@app.get("/api/step6/harmony/status")
+def api_step6_harmony_status() -> JSONResponse:
+    from app.step6_harmony.pipeline import resolve_harmony_engine_status
+
+    return JSONResponse({"ok": True, **resolve_harmony_engine_status()})
+
+
+@app.post("/api/step6/harmony/analyze")
+async def api_step6_harmony_analyze(payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.pipeline import analyze_musicxml_harmony, save_analysis
+
+    body = payload if isinstance(payload, dict) else {}
+    run_id = str(body.get("run_id") or "").strip()
+    rel_file = str(body.get("file") or "").strip()
+    example_name = str(body.get("example_name") or "").strip()
+    style = str(body.get("style") or "classical").strip().lower()
+    granularity = str(body.get("granularity") or "standard").strip().lower()
+    key_gran = str(body.get("key_granularity") or "macro").strip().lower()
+
+    if example_name:
+        safe_name = Path(example_name).name
+        xml_p = PROJECT_ROOT / "docs" / "examples" / safe_name
+        if not xml_p.is_file():
+            return JSONResponse({"ok": False, "error": f"内置样例不存在: {safe_name}"}, status_code=404)
+        label = xml_p.stem
+    elif run_id:
+        xml_p, label = _resolve_step6_xml_from_run(run_id, rel_file)
+    else:
+        return JSONResponse({"ok": False, "error": "请先选择当前任务、内置样例或上传本地 MusicXML"}, status_code=400)
+
+    try:
+        analysis = await asyncio.to_thread(
+            analyze_musicxml_harmony,
+            xml_p,
+            style=style,
+            granularity=granularity,
+            key_granularity=key_gran,
+            source_label=label,
+            run_id=run_id,
+        )
+        save_analysis(analysis)
+        aid = analysis["analysis_id"]
+        return JSONResponse({
+            "ok": True,
+            "analysis": _step6_public_view(analysis),
+            "xml_url": f"/api/step6/harmony/{aid}/xml",
+        })
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"和声分析失败: {exc}"}, status_code=500)
+
+
+@app.post("/api/step6/harmony/upload_analyze")
+async def api_step6_harmony_upload_analyze(
+    file: UploadFile = File(...),
+    style: str = Form("classical"),
+    granularity: str = Form("standard"),
+    key_granularity: str = Form("macro"),
+) -> JSONResponse:
+    from app.step6_harmony.pipeline import analyze_musicxml_harmony, get_step6_store_dir, save_analysis
+
+    raw = await file.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "上传的 MusicXML 文件为空"}, status_code=400)
+    orig_name = Path(file.filename or "score.musicxml").name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in (".musicxml", ".xml", ".mxl"):
+        return JSONResponse({"ok": False, "error": "仅支持 .musicxml / .xml / .mxl 乐谱文件"}, status_code=400)
+
+    up_dir = get_step6_store_dir() / "_uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    saved_xml = up_dir / f"{uuid.uuid4().hex[:10]}_{orig_name}"
+    saved_xml.write_bytes(raw)
+    try:
+        analysis = await asyncio.to_thread(
+            analyze_musicxml_harmony,
+            saved_xml,
+            style=style.strip().lower(),
+            granularity=granularity.strip().lower(),
+            key_granularity=key_granularity.strip().lower(),
+            source_label=Path(orig_name).stem,
+        )
+        save_analysis(analysis)
+        aid = analysis["analysis_id"]
+        return JSONResponse({
+            "ok": True,
+            "analysis": _step6_public_view(analysis),
+            "xml_url": f"/api/step6/harmony/{aid}/xml",
+        })
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"和声分析失败: {exc}"}, status_code=500)
+
+
+@app.get("/api/step6/harmony/{analysis_id}")
+def api_step6_harmony_get(analysis_id: str) -> JSONResponse:
+    from app.step6_harmony.pipeline import get_step6_store_dir, load_analysis
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    h_fp = get_step6_store_dir() / Path(str(data["analysis_id"])).name / "harmony.json"
+    mtime = float(h_fp.stat().st_mtime) if h_fp.is_file() else 0.0
+    return JSONResponse({
+        "ok": True,
+        "mtime": mtime,
+        "analysis": _step6_public_view(data),
+        "xml_url": f"/api/step6/harmony/{data['analysis_id']}/xml",
+    })
+
+
+_STEP6_WATCH_SYNCED: dict[str, dict[str, float]] = {}
+
+
+@app.get("/api/step6/harmony/{analysis_id}/watch")
+def api_step6_harmony_watch(analysis_id: str, since_mtime: float = 0.0) -> JSONResponse:
+    """Lightweight real-time live-sync watcher for external Agent slice/critic/commentary outputs."""
+    from app.step6_harmony.agent_cli import _snapshot_agent_file_mtimes, sync_live_agent_outputs
+    from app.step6_harmony.pipeline import get_step6_store_dir, load_analysis
+
+    safe_id = Path(str(analysis_id or "")).name
+    store_dir = get_step6_store_dir() / safe_id
+    h_fp = store_dir / "harmony.json"
+    if not h_fp.is_file():
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+
+    h_mtime = float(h_fp.stat().st_mtime)
+    agent_mtimes = _snapshot_agent_file_mtimes(store_dir)
+    prev_snap = _STEP6_WATCH_SYNCED.get(safe_id)
+    if prev_snap is None:
+        has_newer_agent = any(mt > h_mtime + 1e-4 for mt in agent_mtimes.values())
+    else:
+        has_newer_agent = any(mt > prev_snap.get(k, h_mtime) + 1e-4 for k, mt in agent_mtimes.items())
+
+    if has_newer_agent:
+        res = sync_live_agent_outputs(safe_id)
+        cur_mtime = float(res["mtime"])
+        a_obj = res.get("analysis") or {}
+        if isinstance(a_obj.get("_live_synced_files"), dict):
+            _STEP6_WATCH_SYNCED[safe_id] = dict(a_obj["_live_synced_files"])
+        changed = bool(res["merged"]) or (cur_mtime > float(since_mtime) + 1e-4)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "changed": changed,
+            "mtime": cur_mtime,
+            "live_status": res.get("live_status") or "",
+        }
+        if changed and a_obj:
+            payload["analysis"] = _step6_public_view(a_obj)
+        return JSONResponse(payload)
+
+    if prev_snap is None:
+        _STEP6_WATCH_SYNCED[safe_id] = dict(agent_mtimes)
+
+    if float(since_mtime) > 0.0 and h_mtime > float(since_mtime) + 1e-4:
+        data = load_analysis(safe_id)
+        if not data:
+            return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+        if isinstance(data.get("_live_synced_files"), dict):
+            _STEP6_WATCH_SYNCED[safe_id] = dict(data["_live_synced_files"])
+        from app.step6_harmony.agent_cli import _describe_live_progress
+        return JSONResponse({
+            "ok": True,
+            "changed": True,
+            "mtime": h_mtime,
+            "live_status": _describe_live_progress(store_dir, data),
+            "analysis": _step6_public_view(data),
+        })
+
+    return JSONResponse({
+        "ok": True,
+        "changed": False,
+        "mtime": h_mtime,
+        "live_status": "",
+    })
+
+
+@app.get("/api/step6/harmony/{analysis_id}/xml")
+def api_step6_harmony_xml(analysis_id: str) -> FileResponse:
+    from app.paths import fs_path
+    from app.step6_harmony.pipeline import load_analysis
+
+    data = load_analysis(analysis_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="和声分析记录不存在")
+    fp = fs_path(Path(str(data.get("xml_path") or "")))
+    if not fp.is_file():
+        raise HTTPException(status_code=404, detail="关联的原始 MusicXML 文件不存在")
+    media = "application/vnd.recordare.musicxml" if fp.suffix.lower() == ".mxl" else "application/vnd.recordare.musicxml+xml"
+    return FileResponse(path=str(fp), media_type=media, filename=fp.name, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/step6/harmony/{analysis_id}/regranulate")
+async def api_step6_harmony_regranulate(analysis_id: str, payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.pipeline import load_analysis, regranulate_analysis, save_analysis
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    gran = str((payload or {}).get("granularity") or "standard").strip().lower()
+    if gran not in ("fine", "standard", "compact", "none"):
+        return JSONResponse({"ok": False, "error": f"不支持的粒度档位: {gran}"}, status_code=400)
+    xml_p = Path(str(data.get("xml_path") or ""))
+    if not xml_p.is_file():
+        return JSONResponse({"ok": False, "error": "关联 MusicXML 不存在"}, status_code=404)
+    try:
+        updated = await asyncio.to_thread(regranulate_analysis, data, xml_p, gran)
+        save_analysis(updated)
+        return JSONResponse({"ok": True, "analysis": _step6_public_view(updated)})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"切换粒度失败: {exc}"}, status_code=500)
+
+
+@app.post("/api/step6/harmony/{analysis_id}/restyle")
+async def api_step6_harmony_restyle(analysis_id: str, payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.pipeline import load_analysis, restyle_analysis, save_analysis
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    body = payload if isinstance(payload, dict) else {}
+    new_style = str(body.get("style") or "classical").strip().lower()
+    xml_p = Path(str(data.get("xml_path") or ""))
+    if not xml_p.is_file():
+        return JSONResponse({"ok": False, "error": "原始 MusicXML 文件不可用"}, status_code=404)
+    try:
+        updated = await asyncio.to_thread(restyle_analysis, data, xml_p, new_style)
+        save_analysis(updated)
+        return JSONResponse({"ok": True, "analysis": _step6_public_view(updated)})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"切换分析模式失败: {exc}"}, status_code=500)
+
+
+@app.post("/api/step6/harmony/{analysis_id}/edit_key")
+async def api_step6_harmony_edit_key(analysis_id: str, payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.pipeline import apply_key_edit, load_analysis, save_analysis
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    body = payload if isinstance(payload, dict) else {}
+    xml_p = Path(str(data.get("xml_path") or ""))
+    try:
+        updated = await asyncio.to_thread(
+            apply_key_edit,
+            data,
+            xml_p,
+            seg_index=int(body.get("seg_index", 0)),
+            key_tonic=str(body.get("key_tonic") or "C"),
+            key_mode=str(body.get("key_mode") or "major"),
+        )
+        save_analysis(updated)
+        return JSONResponse({"ok": True, "analysis": _step6_public_view(updated)})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"修改调性失败: {exc}"}, status_code=400)
+
+
+@app.post("/api/step6/harmony/{analysis_id}/edit_chord")
+async def api_step6_harmony_edit_chord(analysis_id: str, payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.pipeline import apply_patches_to_analysis, load_analysis, save_analysis
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    body = payload if isinstance(payload, dict) else {}
+    xml_p = Path(str(data.get("xml_path") or ""))
+    patch = {
+        "ev_idx": int(body.get("ev_idx", -1)),
+        "root": str(body.get("root") or ""),
+        "quality": str(body.get("quality") or "M"),
+        "bass": str(body.get("bass") or ""),
+        "roman": str(body.get("roman") or ""),
+        "chord_symbol": str(body.get("chord_symbol") or ""),
+        "reason": "manual_edit",
+    }
+    try:
+        updated = await asyncio.to_thread(apply_patches_to_analysis, data, xml_p, [patch])
+        save_analysis(updated)
+        return JSONResponse({"ok": True, "analysis": _step6_public_view(updated)})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"修改和弦失败: {exc}"}, status_code=400)
+
+
+@app.post("/api/step6/harmony/{analysis_id}/audit")
+async def api_step6_harmony_audit(analysis_id: str, payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.agent_cli import (
+        build_step6_agent_handoff_prompt,
+        build_web_llm_batches,
+        get_patch_audit_prompt_for_style,
+        write_audit_dossier_file,
+        write_modern_full_score_slices,
+        write_modulation_summary_file,
+    )
+    from app.step6_harmony.pipeline import _annotate_measure_positions, load_analysis, save_analysis
+    from app.step6_harmony.selective_audit import detect_suspicious_spans, run_llm_selective_audit
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    body = payload if isinstance(payload, dict) else {}
+    req_mode = str(body.get("mode") or "auto").strip().lower()
+    xml_p = Path(str(data.get("xml_path") or ""))
+    flagged = data.get("suspicious_spans") or []
+    is_modern = str(data.get("style") or "classical").strip().lower() not in ("classical", "romantic")
+
+    def _build_agent_response(msg: str) -> JSONResponse:
+        mp, _ = write_modulation_summary_file(data)
+        dp, full_dossier = write_audit_dossier_file(data)
+        parts_n = int((data.get("score_meta") or {}).get("parts_count") or 1)
+        chunk_b = 12 if is_modern else (24 if parts_n > 1 else 12)
+        modern_rules_p, modern_slices = write_modern_full_score_slices(data, chunk_bars=chunk_b)
+        handoff = build_step6_agent_handoff_prompt(
+            data, mp, dp,
+            modern_rules_path=modern_rules_p,
+            modern_slices=modern_slices,
+            compact=True,
+        )
+        task_md_path = dp.parent / "handoff_task.md"
+        web_batches = build_web_llm_batches(
+            data, full_dossier, modern_slices=modern_slices, max_chars=11500
+        )
+        return JSONResponse({
+            "ok": True,
+            "mode": "agent_dossier",
+            "applied": False,
+            "patches": [],
+            "modulation_summary_path": str(mp),
+            "dossier_path": str(dp),
+            "handoff_task_path": str(task_md_path),
+            "modern_rules_path": str(modern_rules_p) if modern_rules_p else "",
+            "modern_slices_count": len(modern_slices or []),
+            "handoff_prompt": handoff,
+            "dossier": full_dossier,
+            "system_prompt": get_patch_audit_prompt_for_style(data.get("style")),
+            "web_batches": web_batches,
+            "message": msg,
+        })
+
+    if req_mode == "agent":
+        agent_msg = (
+            "已生成新版全谱声学对位切片与序列两段全局终审指令（① 分片初算 → ② 上下半部平行对齐终审 → ③ 三层和声解说，全程免 API）。"
+        )
+        return await asyncio.to_thread(_build_agent_response, agent_msg)
+
+    if not flagged:
+        return JSONResponse({"ok": True, "mode": "none", "applied": False, "patches": [], "message": "未检出明显疑难和声片段；如需人工或外部 Agent 复查，请点击「外部 Agent 复核（免 API）」。"})
+
+    try:
+        res = await asyncio.to_thread(run_llm_selective_audit, data.get("events") or [], xml_p, flagged)
+        if res.get("applied") and isinstance(res.get("events"), list):
+            measures = (data.get("score_meta") or {}).get("measures") or []
+            data["events"] = _annotate_measure_positions(res["events"], measures)
+            data["suspicious_spans"] = detect_suspicious_spans(data["events"], xml_p, max_ratio=0.09)
+            save_analysis(data)
+            return JSONResponse({
+                "ok": True,
+                "mode": res["mode"],
+                "applied": True,
+                "patches": res.get("patches") or [],
+                "message": res.get("message") or "",
+                "analysis": _step6_public_view(data),
+            })
+        return await asyncio.to_thread(
+            _build_agent_response,
+            res.get("message") or "未启用外部 LLM API，已自动切换为外部 Agent 复核通道。",
+        )
+    except Exception as exc:
+        return await asyncio.to_thread(
+            _build_agent_response,
+            f"API 调用失败（{exc}），已自动切换为免 API 的外部 Agent 复核通道。",
+        )
+
+
+@app.post("/api/step6/harmony/{analysis_id}/apply_audit")
+async def api_step6_harmony_apply_audit(analysis_id: str, payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.agent_cli import merge_modern_events_into_analysis
+    from app.step6_harmony.pipeline import (
+        apply_key_edit,
+        apply_patches_to_analysis,
+        load_analysis,
+        replace_key_segments,
+        save_analysis,
+    )
+    from app.step6_harmony.selective_audit import parse_llm_patch_json
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    body = payload if isinstance(payload, dict) else {}
+    raw_patches = body.get("patches")
+    key_segments: list[dict] = []
+    key_edits: list[dict] = []
+    patches: list[dict] = []
+    modern_events: list[dict] = []
+
+    def _strip_json_fences(txt: str) -> str:
+        import re as _re
+        s = txt.strip()
+        m = _re.search(r"```(?:json)?\s*([\s\S]*?)```", s, _re.I)
+        return m.group(1).strip() if m else s
+
+    if isinstance(raw_patches, str):
+        cleaned = _strip_json_fences(raw_patches)
+        try:
+            parsed_obj = json.loads(cleaned)
+            if isinstance(parsed_obj, dict):
+                if isinstance(parsed_obj.get("key_segments"), list):
+                    key_segments = [x for x in parsed_obj["key_segments"] if isinstance(x, dict)]
+                if isinstance(parsed_obj.get("key_edits"), list):
+                    key_edits = [x for x in parsed_obj["key_edits"] if isinstance(x, dict)]
+                if isinstance(parsed_obj.get("patches"), list):
+                    patches = [x for x in parsed_obj["patches"] if isinstance(x, dict)]
+                if isinstance(parsed_obj.get("events"), list):
+                    modern_events = [x for x in parsed_obj["events"] if isinstance(x, dict)]
+            elif isinstance(parsed_obj, list):
+                if parsed_obj and isinstance(parsed_obj[0], dict) and ("measure" in parsed_obj[0] or "measure_index" in parsed_obj[0]) and "chord_symbol" in parsed_obj[0] and "ev_idx" not in parsed_obj[0]:
+                    modern_events = [x for x in parsed_obj if isinstance(x, dict)]
+                else:
+                    patches = [x for x in parsed_obj if isinstance(x, dict)]
+        except Exception:
+            patches = parse_llm_patch_json(cleaned)
+    elif isinstance(raw_patches, list):
+        patches = [x for x in raw_patches if isinstance(x, dict)]
+    if isinstance(body.get("events"), list):
+        modern_events.extend(x for x in body["events"] if isinstance(x, dict))
+    if isinstance(body.get("key_segments"), list):
+        key_segments.extend(x for x in body["key_segments"] if isinstance(x, dict))
+    if isinstance(body.get("key_edits"), list):
+        key_edits.extend(x for x in body["key_edits"] if isinstance(x, dict))
+
+    if not patches and not key_edits and not key_segments and not modern_events:
+        return JSONResponse({"ok": False, "error": "未解析到有效的 JSON（支持 events、patches、key_segments 或 key_edits）"}, status_code=400)
+    xml_p = Path(str(data.get("xml_path") or ""))
+    batch_sm = body.get("start_measure")
+    batch_em = body.get("end_measure")
+    try:
+        def _apply_all():
+            cur = data
+            applied_n = 0
+            if key_segments:
+                cur = replace_key_segments(cur, xml_p, key_segments)
+                applied_n += len(key_segments)
+            for ke in key_edits:
+                if "seg_index" in ke and ke.get("key_tonic"):
+                    cur = apply_key_edit(
+                        cur,
+                        xml_p,
+                        seg_index=int(ke["seg_index"]),
+                        key_tonic=str(ke["key_tonic"]),
+                        key_mode=str(ke.get("key_mode") or "major"),
+                    )
+                    applied_n += 1
+            if modern_events:
+                cur, ev_n = merge_modern_events_into_analysis(
+                    cur,
+                    modern_events,
+                    start_measure=int(batch_sm) if batch_sm is not None else None,
+                    end_measure=int(batch_em) if batch_em is not None else None,
+                )
+                applied_n += ev_n
+            if patches:
+                cur = apply_patches_to_analysis(cur, xml_p, patches)
+                applied_n += len(patches)
+            return cur, applied_n
+
+        updated, applied_n = await asyncio.to_thread(_apply_all)
+        save_analysis(updated)
+        return JSONResponse({
+            "ok": True,
+            "applied_count": applied_n,
+            "analysis": _step6_public_view(updated),
+        })
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"应用复核补丁失败: {exc}"}, status_code=400)
+
+
+@app.post("/api/step6/harmony/{analysis_id}/commentary")
+async def api_step6_harmony_commentary(analysis_id: str, payload: dict = Body(default_factory=dict)) -> JSONResponse:
+    from app.step6_harmony.pipeline import load_analysis, save_analysis, set_commentary_on_analysis
+
+    data = load_analysis(analysis_id)
+    if not data:
+        return JSONResponse({"ok": False, "error": "和声分析记录不存在"}, status_code=404)
+    try:
+        updated = set_commentary_on_analysis(data, payload)
+        save_analysis(updated)
+        return JSONResponse({"ok": True, "analysis": _step6_public_view(updated)})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"写入和声解说失败：{exc}"}, status_code=400)
+
+
+@app.get("/api/step6/harmony/{analysis_id}/export_json")
+def api_step6_harmony_export_json(analysis_id: str) -> FileResponse:
+    from app.step6_harmony.pipeline import get_step6_store_dir
+
+    safe_id = Path(str(analysis_id or "")).name
+    fp = get_step6_store_dir() / safe_id / "harmony.json"
+    if not fp.is_file():
+        raise HTTPException(status_code=404, detail="和声分析记录不存在")
+    return FileResponse(path=str(fp), media_type="application/json", filename=f"notelens_harmony_{safe_id}.json")
+
+
+def _step6_report_download_stem(data: dict, safe_id: str) -> str:
+    import re
+    raw_title = str((data.get("score_meta") or {}).get("title") or data.get("source_name") or safe_id).strip()
+    cleaned = re.sub(r"[\\/:*?\"<>|\r\n]+", "_", raw_title).strip(" ._")
+    return cleaned[:80] or safe_id
+
+
+@app.get("/api/step6/harmony/{analysis_id}/report/html")
+async def api_step6_harmony_report_html(
+    analysis_id: str,
+    refresh: bool = False,
+    download: bool = False,
+) -> FileResponse:
+    from app.step6_harmony.pipeline import get_step6_store_dir, load_analysis
+    from app.step6_harmony.report_exporter import export_step6_analysis_report
+
+    safe_id = Path(str(analysis_id or "")).name
+    data = load_analysis(safe_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="和声分析记录不存在")
+
+    base_dir = get_step6_store_dir() / safe_id
+    harm_fp = base_dir / "harmony.json"
+    html_fp = base_dir / "report" / "analysis_report.html"
+    stale = (
+        refresh
+        or not html_fp.is_file()
+        or (harm_fp.is_file() and harm_fp.stat().st_mtime > html_fp.stat().st_mtime + 0.5)
+    )
+    if stale:
+        await asyncio.to_thread(export_step6_analysis_report, data, build_pdf=False)
+    if not html_fp.is_file():
+        raise HTTPException(status_code=500, detail="分析报告 HTML 生成失败")
+
+    stem = _step6_report_download_stem(data, safe_id)
+    if download:
+        return FileResponse(
+            path=str(html_fp),
+            media_type="text/html; charset=utf-8",
+            filename=f"{stem}_和声曲式分析报告.html",
+        )
+    return FileResponse(path=str(html_fp), media_type="text/html; charset=utf-8")
+
+
+@app.get("/api/step6/harmony/{analysis_id}/report/pdf")
+async def api_step6_harmony_report_pdf(
+    analysis_id: str,
+    refresh: bool = False,
+):
+    from app.step6_harmony.pipeline import get_step6_store_dir, load_analysis
+    from app.step6_harmony.report_exporter import convert_html_to_pdf, export_step6_analysis_report
+
+    safe_id = Path(str(analysis_id or "")).name
+    data = load_analysis(safe_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="和声分析记录不存在")
+
+    base_dir = get_step6_store_dir() / safe_id
+    harm_fp = base_dir / "harmony.json"
+    html_fp = base_dir / "report" / "analysis_report.html"
+    pdf_fp = base_dir / "report" / "analysis_report.pdf"
+
+    needs_html = (
+        refresh
+        or not html_fp.is_file()
+        or (harm_fp.is_file() and harm_fp.stat().st_mtime > html_fp.stat().st_mtime + 0.5)
+    )
+    needs_pdf = (
+        needs_html
+        or not pdf_fp.is_file()
+        or pdf_fp.stat().st_size < 1024
+        or (html_fp.is_file() and html_fp.stat().st_mtime > pdf_fp.stat().st_mtime + 0.5)
+    )
+
+    if needs_html:
+        await asyncio.to_thread(export_step6_analysis_report, data, build_pdf=True)
+    elif needs_pdf:
+        await asyncio.to_thread(convert_html_to_pdf, html_fp, pdf_fp)
+
+    if not pdf_fp.is_file() or pdf_fp.stat().st_size < 1024:
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "本机未检测到可用的 Edge/Chrome 无头打印引擎，请先打开 HTML 报告并使用右上角「浏览器打印 / 另存 PDF」导出。",
+            },
+            status_code=500,
+        )
+
+    stem = _step6_report_download_stem(data, safe_id)
+    return FileResponse(
+        path=str(pdf_fp),
+        media_type="application/pdf",
+        filename=f"{stem}_和声曲式分析报告.pdf",
+    )
+
+
 

@@ -230,6 +230,9 @@ def load_step4_jobs(
                     is_tab_pair=bool(u.get("is_tab_pair", False) or str(u.get("unit_kind") or "") == "tab-pair"),
                     tab_lines=int(u.get("tab_lines") or 0),
                     band_extension=bool(step3.get("band_extension", step2.get("band_extension", False))),
+                    contemporary_extension=bool(
+                        step3.get("contemporary_extension", step2.get("contemporary_extension", False))
+                    ),
                     metadata=metadata,
                 )
             )

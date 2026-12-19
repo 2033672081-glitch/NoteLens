@@ -147,6 +147,12 @@ def test_five_language_tempo_state_and_metric_modulation() -> None:
     assert d6[0]["beat_unit_2"] == "half" and d6[0]["beat_unit_dot_2"] is True and d6[0]["tempo_bpm"] == 156
     assert len(l6) == 1
 
+    # Relative French 'Un peu plus animé' must NOT be hijacked into absolute Allegro 132
+    ts3 = TempoState()
+    ts3.set_steady(72)
+    d7, _ = normalize_direction_for_playback({"type": "words", "text": "Un peu plus animé"}, tempo_state=ts3)
+    assert d7[0]["text"] != "Allegro" and d7[0]["tempo_bpm"] < 95, d7
+
 
 def test_xml_compiler_toggle_on_and_off_dtd_clean() -> None:
     spec = {

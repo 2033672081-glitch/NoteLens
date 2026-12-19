@@ -23,5 +23,11 @@ torchvision>=0.17.0
 ultralytics>=8.2.0
 huggingface-hub>=0.24.0
 
+# Step 6 harmony & form analysis / PDF report export
+lxml>=5.0.0
+matplotlib>=3.8.0
+music21>=9.1.0
+pyyaml>=6.0
+
 # Optional: native desktop window launcher (app/desktop_launcher.py)
 # pywebview>=5.0.0

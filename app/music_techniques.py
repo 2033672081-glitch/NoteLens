@@ -653,12 +653,12 @@ def _infer_5lang_tempo(
         (r"\b(?:sehr\s+langsam|ausserst\s+langsam)\b", 48, "Largo"),
         (r"\b(?:langsam|ruhig|getragen)\b", 58, "Adagio"),
 
-        # French -> Italian
+        # French -> Italian (do not hijack relative 'plus animé / plus vite / plus lent' handled below)
         (r"\b(?:tres\s+vif|tres\s+vite)\b", 164, "Vivace"),
-        (r"\b(?:vif|anime|vite)\b", 132, "Allegro"),
+        (r"(?<!plus\s)\b(?:vif|anime|vite)\b", 132, "Allegro"),
         (r"\b(?:modere|moderement)\b", 96, "Moderato"),
         (r"\b(?:tres\s+lent)\b", 48, "Largo"),
-        (r"\b(?:lent|lentement)\b", 54, "Lento"),
+        (r"(?<!plus\s)\b(?:lent|lentement)\b", 54, "Lento"),
 
         # English -> Italian
         (r"^(?:very\s+fast|as\s+fast\s+as\s+possible)$", 184, "Presto"),

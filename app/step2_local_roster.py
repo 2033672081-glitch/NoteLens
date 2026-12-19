@@ -565,6 +565,7 @@ def populate_local_only_roster(
     usage_acc: dict[str, int],
     emit_cb: Any = None,
     enable_band_extension: bool = False,
+    enable_contemporary_extension: bool = False,
 ) -> dict[str, Any]:
     """Build a complete Step-3/Step-4-ready step2_roster.json using pure-local OpenCV + RapidOCR (0 API calls)."""
     from app.gm_instruments import INSTRUMENT_PRESETS
@@ -1257,6 +1258,7 @@ def populate_local_only_roster(
         "pages_spec": pages_spec,
         "run_mode": "local_only",
         "band_extension": bool(enable_band_extension),
+        "contemporary_extension": bool(enable_contemporary_extension),
         "active_music_pages": [p["page_no"] for p in pages_out if not p.get("excluded")],
         "excluded_pages": [],
         "metadata": {

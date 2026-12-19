@@ -412,3 +412,154 @@ def test_run_step5_synthesis_end_to_end_dynamic_dropped_and_condensed(tmp_path: 
     assert zip_path.is_file() and zip_path.name.endswith("_全部分谱_已转回放记号.zip"), zip_path.name
     with zipfile.ZipFile(zip_path, "r") as zf:
         assert len(zf.namelist()) == 3
+
+
+import unittest
+from app.step4_omr.xml_compiler import build_multipart_musicxml
+from app.step5_synth.synthesizer import _normalize_global_measure_structure
+
+
+class TestStep5BarStructureNormalizer(unittest.TestCase):
+    def _note(self, pitch: str, ntype: str, dots: int = 0, **extra):
+        return {"kind": "note", "pitch": pitch, "type": ntype, "dots": dots, **extra}
+
+    def _rest(self, ntype: str, dots: int = 0, **extra):
+        return {"kind": "rest", "type": ntype, "dots": dots, **extra}
+
+    def _m(self, gm: int, voices: list[dict], *, time_sig: str = "3/4", **extra):
+        return {"global_m": gm, "number": gm, "time_sig": time_sig, "voices": voices, **extra}
+
+    def test_global_2x_3x_split_with_tie_and_adjacent_underfull_merge(self) -> None:
+        # 5 original bars in 3/4 (bar_q = 3.0):
+        #   m.1: exact 6.0 (2x) — Violin has a half note crossing beat 3.0 (beat 2..4) -> tie-split into quarter+quarter!
+        #        Piano has 2 dotted halves; Cello is padded measure_rest -> duplicated to 2 measure_rest bars!
+        #   m.2 + m.3: fake barline inside 1 bar — Violin splits 2.5 + 0.5, Piano splits 2.0 + 1.0, Cello padded rest -> merged!
+        #   m.4: exact 9.0 (3x) across all active parts -> split into 3 bars!
+        #   m.5: normal 3.0 bar (across system break from m.4, stays untouched).
+        # Expected final bars: 2 + 1 + 3 + 1 = 7 bars, 100% beat exact (21/21 slots)!
+        vln_ms = [
+            self._m(1, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("C5", "half"),       # beats 0..2
+                self._note("D5", "half"),       # beats 2..4 (CROSSES beat 3.0!)
+                self._note("E5", "half"),       # beats 4..6
+            ]}]),
+            self._m(2, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("F5", "half"),       # 2.0
+                self._note("G5", "eighth"),     # 0.5 -> total 2.5
+            ]}]),
+            self._m(3, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("A5", "eighth"),     # 0.5 -> 2.5 + 0.5 = 3.0
+            ]}]),
+            self._m(4, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("G5", "half", 1),
+                self._note("F5", "half", 1),
+                self._note("E5", "half", 1),
+            ]}]),
+            self._m(5, [{"voice": 1, "default_staff": 1, "events": [self._note("C5", "half", 1)]}], right_barline="light-heavy"),
+        ]
+        pno_ms = [
+            self._m(1, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("C4", "half", 1),
+                self._note("G4", "half", 1),
+            ]}]),
+            self._m(2, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("F4", "quarter"),
+                self._note("A4", "quarter"),    # total 2.0
+            ]}]),
+            self._m(3, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("C5", "quarter"),    # total 1.0 -> 2.0 + 1.0 = 3.0
+            ]}]),
+            self._m(4, [{"voice": 1, "default_staff": 1, "events": [
+                self._note("G4", "quarter"), self._rest("half"),
+                self._note("F4", "quarter"), self._rest("half"),
+                self._note("E4", "quarter"), self._rest("half"),
+            ]}]),
+            self._m(5, [{"voice": 1, "default_staff": 1, "events": [self._note("C4", "half", 1)]}], right_barline="light-heavy"),
+        ]
+        cel_ms = [
+            self._m(gm, [{"voice": 1, "default_staff": 1, "events": [{"kind": "measure_rest", "staff": 1}]}], _step5_padded_rest=True)
+            for gm in range(1, 6)
+        ]
+
+        specs = [
+            {"part_id": "P01", "part_name": "Violin", "n_staves": 1, "staves": [{"clef": "G2", "key_fifths": 0}], "measures": vln_ms, "disable_2x_bar_split": True},
+            {"part_id": "P02", "part_name": "Piano", "n_staves": 1, "staves": [{"clef": "G2", "key_fifths": 0}], "measures": pno_ms, "disable_2x_bar_split": True},
+            {"part_id": "P03", "part_name": "Cello", "n_staves": 1, "staves": [{"clef": "F4", "key_fifths": 0}], "measures": cel_ms, "disable_2x_bar_split": True},
+        ]
+        step3_doc = {
+            "pages": [{
+                "page_no": 1, "width": 1600, "height": 2200,
+                "systems": [
+                    {"system_idx": 1, "y0": 100, "sp": 10.0, "global_m_start": 1, "global_m_end": 4, "measure_boxes": [[100, 500], [500, 620], [620, 700], [700, 1450]]},
+                    {"system_idx": 2, "y0": 600, "sp": 10.0, "global_m_start": 5, "global_m_end": 5, "measure_boxes": [[100, 500]]},
+                ],
+            }]
+        }
+        skeleton = {"global_dirs_by_gm": {1: [{"type": "tempo", "text": "Allegro"}], 4: [{"type": "rehearsal", "text": "A"}]}}
+        s3_new, summary, final_gms = _normalize_global_measure_structure(specs, step3_doc, {4}, skeleton)
+
+        self.assertEqual(summary["split_count"], 2)
+        self.assertEqual(summary["merged_count"], 1)
+        self.assertEqual(summary["original_measures_total"], 5)
+        self.assertEqual(summary["final_measures_total"], 7)
+        self.assertEqual(final_gms, [1, 2, 3, 4, 5, 6, 7])
+
+        # Verify tie-split on Violin m.1 -> m.1 & m.2 (D5 half split into D5 quarter tie-start + D5 quarter tie-stop)
+        v_m1_last = specs[0]["measures"][0]["voices"][0]["events"][-1]
+        v_m2_first = specs[0]["measures"][1]["voices"][0]["events"][0]
+        self.assertEqual(v_m1_last["pitch"], "D5")
+        self.assertEqual(v_m1_last["type"], "quarter")
+        self.assertIn("start", v_m1_last.get("ties") or [])
+        self.assertEqual(v_m2_first["pitch"], "D5")
+        self.assertEqual(v_m2_first["type"], "quarter")
+        self.assertIn("stop", v_m2_first.get("ties") or [])
+
+        # Verify step3_layout_doc remapped cleanly (System 1 now covers 1..6 with 6 boxes; System 2 covers 7..7)
+        sy1 = s3_new["pages"][0]["systems"][0]
+        sy2 = s3_new["pages"][0]["systems"][1]
+        self.assertEqual((sy1["global_m_start"], sy1["global_m_end"], len(sy1["measure_boxes"])), (1, 6, 6))
+        self.assertEqual((sy2["global_m_start"], sy2["global_m_end"], len(sy2["measure_boxes"])), (7, 7, 1))
+        # Verify merged box for m.2+m.3 spans [500, 700]
+        self.assertEqual(sy1["measure_boxes"][2], [500.0, 700.0])
+        # Verify global_dirs_by_gm remapped m.4 -> m.4 (since +1 split -1 merge = net 0 before m.4!)
+        self.assertIn(4, skeleton["global_dirs_by_gm"])
+
+        # Compile full multipart MusicXML -> MUST be status OK, 21/21 beat exact, 0 DTD violations, 0 residual errors!
+        _xml, rep = build_multipart_musicxml({"title": "Test"}, specs)
+        self.assertEqual(rep["status"], "OK")
+        self.assertEqual(rep["measures_total"], 21)
+        self.assertEqual(rep["measures_beat_exact"], 21)
+        self.assertEqual(rep["residual_beat_error_measures"], 0)
+        self.assertEqual(rep["dtd_order_violations"], 0)
+
+    def test_no_merge_across_system_break_or_repeat_and_residual_error_reporting(self) -> None:
+        # Two underfull bars separated by a system break (sys_end_gms={1}) MUST NOT merge,
+        # and build_multipart_musicxml MUST explicitly list the residual beat errors & cross-part spread!
+        specs = [
+            {
+                "part_id": "P01", "part_name": "Violin", "n_staves": 1,
+                "staves": [{"clef": "G2", "key_fifths": 0}], "disable_2x_bar_split": True,
+                "measures": [
+                    self._m(1, [{"voice": 1, "default_staff": 1, "events": [self._note("C5", "half")]}]),       # 2.0 != 3.0
+                    self._m(2, [{"voice": 1, "default_staff": 1, "events": [self._note("D5", "quarter")]}]),    # 1.0 != 3.0
+                ],
+            },
+            {
+                "part_id": "P02", "part_name": "Cello", "n_staves": 1,
+                "staves": [{"clef": "F4", "key_fifths": 0}], "disable_2x_bar_split": True,
+                "measures": [
+                    self._m(1, [{"voice": 1, "default_staff": 1, "events": [self._note("C3", "quarter", 1)]}]), # 1.5 != 3.0
+                    self._m(2, [{"voice": 1, "default_staff": 1, "events": [self._note("G2", "quarter", 1)]}]), # 1.5 != 3.0
+                ],
+            },
+        ]
+        _, summary, _ = _normalize_global_measure_structure(specs, None, {1}, {"global_dirs_by_gm": {}})
+        self.assertEqual(summary["merged_count"], 0)
+        _xml, rep = build_multipart_musicxml({"title": "Residual Test"}, specs)
+        self.assertEqual(rep["status"], "WARN")
+        self.assertEqual(rep["residual_beat_error_measures"], 2)
+        errs = rep["residual_beat_errors"]
+        self.assertEqual([e["global_m"] for e in errs], [1, 2])
+        # Bar 1: Violin=2.0 vs Cello=1.5 -> cross_part_spread_q == 0.5
+        self.assertAlmostEqual(errs[0]["cross_part_spread_q"], 0.5, places=3)
+        self.assertEqual(len(errs[0]["parts"]), 2)

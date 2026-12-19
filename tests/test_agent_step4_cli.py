@@ -576,17 +576,45 @@ class TestAgentStep4Cli(unittest.TestCase):
             self.assertIn("BLIND-CLIENT / NO-VISION EARLY STOP", txt)
             self.assertNotIn("WorkBuddy", txt)
 
-        # Standard skill and prompt must agree on <= 3 / 4-8 / 9-20 / > 20 (no legacy <= 12 contradiction)
+        # Standard skill and prompt must agree on <= 3 / 4-8 / 9-20 / > 20 AND short-batch relay (8-10 windows/subagent)
         self.assertIn("pending_windows <= 3", skill_high)
         self.assertNotIn("pending_windows <= 12", skill_high)
+        self.assertIn("8–10 windows per subagent", skill_high)
         self.assertIn("`<= 3`", p_h_std)
         self.assertIn("`<= 3`", p_f_std)
+        self.assertIn("8-10 windows per subagent", p_h_std)
+        self.assertIn("8-10 windows per subagent", p_f_std)
 
         # Precision skill and prompt must agree on <= 4 / 5-12 / > 12 (no legacy <= 12 contradiction)
         self.assertIn("pending_windows <= 4", skill_prec)
         self.assertNotIn("pending_windows <= 12", skill_prec)
         self.assertIn("`<= 4`", p_h_prec)
         self.assertIn("`<= 4`", p_f_prec)
+        self.assertIn("relay batches until done", p_h_prec)
+        self.assertIn("relay batches until done", p_f_prec)
+
+    def test_step4a_worker_auto_selection(self):
+        import os
+        from app.step4_omr import copista_draft as cd
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NOTELENS_STEP4A_WORKERS", None)
+            # Small jobs (<6 neural units) stay single-process to avoid spawn overhead
+            self.assertEqual(cd._choose_step4a_workers(4), (1, 0))
+            with patch("os.cpu_count", return_value=12), patch.object(cd, "_get_available_ram_gb", return_value=16.0):
+                nw, th = cd._choose_step4a_workers(24)
+                self.assertEqual(nw, 4)
+                self.assertEqual(th, 3)
+            # Low RAM caps worker count safely
+            with patch("os.cpu_count", return_value=12), patch.object(cd, "_get_available_ram_gb", return_value=4.0):
+                nw, th = cd._choose_step4a_workers(24)
+                self.assertEqual(nw, 1)
+                self.assertEqual(th, 0)
+            # Explicit env override works
+            with patch.dict(os.environ, {"NOTELENS_STEP4A_WORKERS": "1"}):
+                self.assertEqual(cd._choose_step4a_workers(100), (1, 0))
+            with patch.dict(os.environ, {"NOTELENS_STEP4A_WORKERS": "3"}), patch("os.cpu_count", return_value=12):
+                self.assertEqual(cd._choose_step4a_workers(20), (3, 4))
 
 
 if __name__ == "__main__":

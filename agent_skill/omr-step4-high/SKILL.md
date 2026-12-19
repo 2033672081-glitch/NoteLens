@@ -21,11 +21,11 @@ Use this skill when the user has finished Steps 1–3 in the local NoteLens work
 2. **NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool** to look up scores, titles, or editions — 100% of notes must come strictly from the local engraved images.
 3. **NEVER write Python/PIL image-cropping scripts**, custom validation scripts, or benchmark scripts — `zoom_clean_path` & `anchored_path` are already zoomed, and `save` + `compile` already run complete verification.
 4. **NEVER edit or read `.py` source files** under `<PROJECT_ROOT>`, and **NEVER run `ls`/`grep`** to explore folders — every exact path is already inside `manifest.json` (leftover files from other profiles in `agent_windows/` are ignored automatically by `compile`).
-5. **Parallel subagent rule (matches Handoff Prompt)**:
+5. **Parallel subagent rule (matches Handoff Prompt — Short-Batch Relay)**:
    - If `pending_windows <= 3`: process every window directly in sequence.
    - If `4–8`: spawn **2–3 parallel subagents** (disjoint units/pages) if your environment supports parallel subagents (otherwise run sequentially).
-   - If `9–20`: spawn **3–5 parallel subagents**.
-   - If `> 20`: spawn **4–6 parallel subagents**.
+   - If `9–20`: spawn **3–5 parallel subagents** (`<= 6` windows each).
+   - If `> 20`: keep **4–6 concurrent parallel subagents** running in **short relay batches of 8–10 windows per subagent** (NEVER assign `> 12` windows to one subagent — accumulating 40–100+ high-res images in one subagent context makes later turns 4–5× slower; when a wave finishes, immediately launch the next disjoint 8–10 window wave until `pending_windows == 0`).
    - **NEVER spawn a "review/verify-only" subagent.**
 
 ## Environment Setup

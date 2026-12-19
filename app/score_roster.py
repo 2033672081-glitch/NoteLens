@@ -227,6 +227,20 @@ def classify_percussion_pitch_mode(
     if any(_match_token_or_phrase(txt, k) for k in UNPITCHED_PERCUSSION_KEYS):
         return True, True
 
+    # Never let a stray CV 1-line fragment turn an unambiguously pitched non-percussion instrument
+    # (e.g., Piano, Violin, Cello, Flute, Voice) into unpitched percussion!
+    if is_non_5line and clef_u != "PERC":
+        _DEFINITELY_PITCHED_NON_PERC = (
+            "piano", "klavier", "pianoforte", "organ", "orgue", "orgel", "harpsichord", "clavecin",
+            "harmonium", "accordion", "electone", "stagea", "keyboard", "synthesizer", "harp", "harpe", "harfe", "arpa",
+            "violin", "violon", "viola", "cello", "violoncello", "violoncelle", "contrabass", "double bass",
+            "flute", "piccolo", "oboe", "clarinet", "bassoon", "sax", "saxophone", "horn", "trumpet", "trombone", "tuba",
+            "guitar", "ukulele", "banjo", "mandolin", "soprano", "mezzo", "alto", "tenor", "baritone", "choir", "chorus", "voice", "vocal",
+            "钢琴", "小提琴", "中提琴", "大提琴", "低音提琴", "长笛", "双簧管", "单簧管", "巴松", "圆号", "小号", "长号", "大号", "吉他", "管风琴", "竖琴",
+        )
+        if any(_match_token_or_phrase(txt, pk) for pk in _DEFINITELY_PITCHED_NON_PERC):
+            return False, False
+
     if is_non_5line or clef_u == "PERC":
         return True, True
 
@@ -882,8 +896,9 @@ def _group_staves_into_systems(gray: np.ndarray, anchors: list[StaffAnchor], med
 
     def _edge_barline_cov(a_st: StaffAnchor, b_st: StaffAnchor) -> tuple[float, float]:
         """Return (left_edge_cov, right_edge_cov) of continuous vertical lines bridging a_st.y1 -> b_st.y0."""
-        gy0 = max(0, int(a_st.y1 + 0.4 * med_sp))
-        gy1 = min(h, int(b_st.y0 - 0.4 * med_sp))
+        pair_sp = max(4.5, min(float(a_st.sp or med_sp), float(b_st.sp or med_sp)))
+        gy0 = max(0, int(a_st.y1 + 0.4 * pair_sp))
+        gy1 = min(h, int(b_st.y0 - 0.4 * pair_sp))
         if gy1 <= gy0 + 4:
             return 1.0, 1.0
         # Left edge: probe from leftmost page staff edge up to just inside min(a.x0, b.x0)
@@ -953,8 +968,9 @@ def _group_staves_into_systems(gray: np.ndarray, anchors: list[StaffAnchor], med
 
 
 def _fallback_scan_5line_staves(gray: np.ndarray) -> list[dict[str, float]]:
-    """Tilt-proof horizontal-line 5-line staff comb detector used when `find_staves` misses pages
-    with sparse 5-line staves mixed with 1-line percussion staves or light/tilted scanned staff lines."""
+    """Tilt-proof dual-scale horizontal-line 5-line staff comb detector.
+    Detects BOTH full-size staves (e.g. Piano sp~12px) AND smaller full-width accompaniment/cue staves
+    (e.g. Violin/Cello in a Piano Trio sp~6-7px) while rejecting narrow inline ossia/example snippets."""
     h, w = gray.shape
     if h < 120 or w < 120:
         return []
@@ -962,21 +978,30 @@ def _fallback_scan_5line_staves(gray: np.ndarray) -> list[dict[str, float]]:
     thr = 215 if p50 >= 245.0 else min(215, max(120, int(round(p50 - 38.0))))
     dark = (gray < thr).astype(np.uint8)
     dark_closed = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))
-    k_len = max(28, int(round(w * 0.04)))
+    # Small-staff-safe horizontal opening (~1.5% page width, e.g. ~25px on 1650px scan):
+    # long enough to eliminate noteheads/text, short enough to survive dense 16th stems on small cue staves!
+    k_len = max(16, min(42, int(round(w * 0.015))))
     horiz = cv2.morphologyEx(dark_closed, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k_len, 1)))
 
-    # Score middle 30% strip (immune to 0.3-1.5 deg scan tilt) & confirm ink spans left+right thirds!
+    # Multi-strip peak scoring across 3 horizontal thirds (immune to both scan tilt AND dense chords in any one third!)
+    t1a, t1b = int(w * 0.16), int(w * 0.40)
+    t2a, t2b = int(w * 0.38), int(w * 0.62)
+    t3a, t3b = int(w * 0.60), int(w * 0.84)
+    c1 = horiz[:, t1a:t1b].mean(axis=1)
+    c2 = horiz[:, t2a:t2b].mean(axis=1)
+    c3 = horiz[:, t3a:t3b].mean(axis=1)
+    # Require the row to carry horizontal ink in at least 2 of the 3 horizontal strips (using 2nd-largest of 3 = median)
+    mid_cov = np.median(np.stack([c1, c2, c3], axis=0), axis=0)
     s0, s1 = int(w * 0.35), int(w * 0.65)
-    mid_cov = horiz[:, s0:s1].mean(axis=1)
     max_thick = max(6, int(round(h * 0.005)))
     raw_peaks: list[tuple[float, float]] = []
     r = 0
     while r < h:
-        if float(mid_cov[r]) >= 0.32:
+        if float(mid_cov[r]) >= 0.30:
             r0 = r
             best_v = float(mid_cov[r])
             best_i = r
-            while r + 1 < h and float(mid_cov[r + 1]) >= 0.24:
+            while r + 1 < h and float(mid_cov[r + 1]) >= 0.22:
                 r += 1
                 if float(mid_cov[r]) > best_v:
                     best_v = float(mid_cov[r])
@@ -985,10 +1010,10 @@ def _fallback_scan_5line_staves(gray: np.ndarray) -> list[dict[str, float]]:
                 raw_peaks.append((float(best_i), best_v))
         r += 1
 
-    # Merge double-edge peaks closer than 4px (keep stronger peak)
+    # Merge double-edge peaks closer than 3.5px (allows small cue staves down to sp~5.0px cleanly!)
     peak_items: list[tuple[float, float]] = []
     for yc, pv in sorted(raw_peaks, key=lambda x: -x[1]):
-        if all(abs(yc - py) >= 4.0 for py, _ in peak_items):
+        if all(abs(yc - py) >= 3.5 for py, _ in peak_items):
             peak_items.append((yc, pv))
     peak_items.sort(key=lambda x: x[0])
     peaks = [p[0] for p in peak_items]
@@ -1003,13 +1028,13 @@ def _fallback_scan_5line_staves(gray: np.ndarray) -> list[dict[str, float]]:
     while i <= len(peaks) - 5:
         ds = [peaks[i + k + 1] - peaks[i + k] for k in range(4)]
         mean_d = sum(ds) / 4.0
-        if 4.8 <= mean_d <= max_sp and (max(ds) - min(ds)) <= max(3.0, 0.28 * mean_d):
+        if 4.8 <= mean_d <= max_sp and (max(ds) - min(ds)) <= max(2.8, 0.28 * mean_d):
             # If 6+ equally-spaced peaks appear in a run (e.g. a slur or ledger line 1*sp above/below
             # a 5-line staff), pick the 5-peak sub-window with the highest combined horizontal coverage!
             run_end = i + 5
             while run_end < len(peaks):
                 step_d = peaks[run_end] - peaks[run_end - 1]
-                if abs(step_d - mean_d) <= max(3.0, 0.28 * mean_d):
+                if abs(step_d - mean_d) <= max(2.8, 0.28 * mean_d):
                     run_end += 1
                 else:
                     break
@@ -1028,12 +1053,13 @@ def _fallback_scan_5line_staves(gray: np.ndarray) -> list[dict[str, float]]:
             y0 = peaks[best_s]
             y1 = peaks[best_s + 4]
             mean_d = (y1 - y0) / 4.0
-            # Allow generous +/-2*sp vertical window when measuring tilted left/right x-extent
-            ya = max(0, int(round(y0 - 2.0 * mean_d)))
-            yb = min(h, int(round(y1 + 2.0 * mean_d)))
+            # Verify 5-line extent horizontally without grabbing adjacent staves (keep vertical margin tight!)
+            ya = max(0, int(round(y0 - 1.2 * mean_d)))
+            yb = min(h, int(round(y1 + 1.2 * mean_d)))
             l_cov = float(horiz[ya:yb, :s0].mean(axis=1).max()) if s0 > 0 and yb > ya else 0.0
+            m_cov = float(horiz[ya:yb, s0:s1].mean(axis=1).max()) if s1 > s0 and yb > ya else 0.0
             r_cov = float(horiz[ya:yb, s1:].mean(axis=1).max()) if s1 < w and yb > ya else 0.0
-            if l_cov >= 0.22 and r_cov >= 0.22:
+            if l_cov >= 0.20 and (r_cov >= 0.20 or m_cov >= 0.45):
                 col_sum = horiz[ya:yb, :].sum(axis=0)
                 col_hits = np.where(col_sum >= 3)[0]
                 if col_hits.size < max(40, int(w * 0.22)):
@@ -1274,39 +1300,68 @@ def detect_page_staves_and_systems(
     clean_valid = _filter_valid_boxes(list(find_staves(cleaned).staves))
     raw_boxes = clean_valid if len(clean_valid) > len(raw_valid) else raw_valid
 
-    # Fallback full-page 5-line comb scan when find_staves missed sparse 5-line staves
-    # OR collapsed tilted scanned 5-line staves into inconsistent partial-height slivers (e.g. 2-3 lines)
-    raw_sps = sorted((b["y1"] - b["y0"]) / 4.0 for b in raw_boxes) if raw_boxes else []
-    raw_sp_ratio = (raw_sps[-1] / max(1e-3, raw_sps[0])) if len(raw_sps) >= 2 else 1.0
-    raw_med_sp = raw_sps[len(raw_sps) // 2] if raw_sps else 0.0
-    if len(raw_boxes) < 2 or raw_sp_ratio >= 1.45 or raw_med_sp <= 10.5:
-        fb_boxes = _fallback_scan_5line_staves(gray)
-        if len(raw_boxes) < 2:
-            if len(fb_boxes) > len(raw_boxes):
-                raw_boxes = fb_boxes
-            elif fb_boxes:
-                raw_boxes.extend(fb_boxes)
-        elif len(fb_boxes) >= max(2, len(raw_boxes)):
-            fb_sps = sorted((b["y1"] - b["y0"]) / 4.0 for b in fb_boxes)
-            fb_ratio = fb_sps[-1] / max(1e-3, fb_sps[0])
-            fb_med_sp = fb_sps[len(fb_sps) // 2]
-            if fb_ratio <= 1.28 and fb_med_sp >= raw_med_sp * 1.22:
-                raw_boxes = fb_boxes
+    # Always run the tilt-proof dual-scale 5-line comb scanner alongside find_staves:
+    # 1) Rescues full-width smaller accompaniment/cue staves (e.g. Violin/Cello above Piano) missed by single-scale find_staves.
+    # 2) Replaces half-height shattered Piano slivers when find_staves locks onto the smaller cue scale (e.g. Dvorak P62/P66).
+    # 3) Repairs truncated horizontal [x0, x1] extents when find_staves stops early at dense chords (e.g. Dvorak P56 S1 / P64 S1).
+    fb_boxes = _fallback_scan_5line_staves(gray)
 
-    # Merge vertically overlapping duplicate detections
-    raw_boxes.sort(key=lambda b: b["x1"] - b["x0"], reverse=True)
+    # First reconcile overlapping find_staves vs comb-scan boxes:
+    # - If a comb box is >= 1.38x taller than an overlapping find_staves box (shattered half-height sliver), replace the sliver!
+    # - Otherwise merge horizontal extents [min(x0), max(x1)] when their heights are compatible.
+    if fb_boxes:
+        reconciled_raw: list[dict[str, float]] = []
+        used_fb: set[int] = set()
+        for rb in raw_boxes:
+            rh = max(1.0, rb["y1"] - rb["y0"])
+            best_fi: int | None = None
+            best_ov = 0.0
+            for fi, fb in enumerate(fb_boxes):
+                fh = max(1.0, fb["y1"] - fb["y0"])
+                y_ov = min(rb["y1"], fb["y1"]) - max(rb["y0"], fb["y0"])
+                if y_ov > 0 and y_ov / min(rh, fh) >= 0.45 and y_ov > best_ov:
+                    best_ov = y_ov
+                    best_fi = fi
+            if best_fi is not None:
+                fb = fb_boxes[best_fi]
+                fh = max(1.0, fb["y1"] - fb["y0"])
+                used_fb.add(best_fi)
+                if fh >= rh * 1.38:
+                    # Shattered half-height find_staves sliver -> replace with full-height comb staff
+                    reconciled_raw.append(dict(fb))
+                elif rh >= fh * 1.38:
+                    reconciled_raw.append(dict(rb))
+                else:
+                    reconciled_raw.append({
+                        "y0": rb["y0"],
+                        "y1": rb["y1"],
+                        "x0": min(rb["x0"], fb["x0"]),
+                        "x1": max(rb["x1"], fb["x1"]),
+                    })
+            else:
+                reconciled_raw.append(dict(rb))
+        for fi, fb in enumerate(fb_boxes):
+            if fi not in used_fb:
+                reconciled_raw.append(dict(fb))
+        raw_boxes = reconciled_raw
+
+    # Merge vertically overlapping duplicate detections (prefer taller full-5-line box over half-height sliver, then wider)
+    raw_boxes.sort(key=lambda b: (b["y1"] - b["y0"], b["x1"] - b["x0"]), reverse=True)
     kept: list[dict[str, float]] = []
     for b in raw_boxes:
         bh = max(1.0, b["y1"] - b["y0"])
         dup = None
         for prev in kept:
+            ph = max(1.0, prev["y1"] - prev["y0"])
             y_ov = min(b["y1"], prev["y1"]) - max(b["y0"], prev["y0"])
-            if y_ov > 0 and y_ov / min(bh, max(1.0, prev["y1"] - prev["y0"])) >= 0.45:
+            if y_ov > 0 and y_ov / min(bh, ph) >= 0.45:
                 dup = prev
                 break
         if dup is not None:
-            dup["x0"] = min(dup["x0"], b["x0"])
-            dup["x1"] = max(dup["x1"], b["x1"])
+            ph = max(1.0, dup["y1"] - dup["y0"])
+            if bh >= ph * 0.72:
+                dup["x0"] = min(dup["x0"], b["x0"])
+                dup["x1"] = max(dup["x1"], b["x1"])
         else:
             kept.append(b)
 
@@ -1314,8 +1369,117 @@ def detect_page_staves_and_systems(
     if not kept:
         return [], {"width": float(w), "height": float(h), "med_sp": 10.0, "ref_x0": 0.0, "ref_x1": float(w)}
 
-    sps = sorted(max(5.0, min(max_valid_sp, (b["y1"] - b["y0"]) / 4.0)) for b in kept)
-    med_sp = sps[len(sps) // 2]
+    # Identify the page's dominant main-size staff scale (upper cluster on dual-size chamber/accompaniment pages)
+    # and strictly reject narrow inline ossia / ornament-example / footnote mini-staves!
+    all_sps = sorted(max(4.5, min(max_valid_sp, (b["y1"] - b["y0"]) / 4.0)) for b in kept)
+    wide_sps = sorted(
+        max(4.5, min(max_valid_sp, (b["y1"] - b["y0"]) / 4.0))
+        for b in kept
+        if (b["x1"] - b["x0"]) >= float(w) * 0.50
+    )
+    pool_sps = wide_sps if len(wide_sps) >= 2 else all_sps
+    sp_hi = float(np.percentile(pool_sps, 75)) if pool_sps else 10.0
+    upper_cluster = [s for s in pool_sps if s >= sp_hi * 0.80]
+    lower_cluster = [s for s in pool_sps if s < sp_hi * 0.80]
+    is_dual_scale_page = (
+        len(upper_cluster) >= 2
+        and len(lower_cluster) >= 1
+        and (float(np.median(upper_cluster)) / max(1e-3, float(np.median(lower_cluster)))) >= 1.32
+    )
+    main_sp = float(np.median(upper_cluster)) if is_dual_scale_page else float(pool_sps[len(pool_sps) // 2])
+    main_boxes = [b for b in kept if ((b["y1"] - b["y0"]) / 4.0) >= main_sp * 0.80] or kept
+    main_x0 = float(np.median([b["x0"] for b in main_boxes]))
+    main_x1 = float(np.median([b["x1"] for b in main_boxes]))
+    main_w = max(80.0, main_x1 - main_x0)
+
+    def _is_fullwidth_accompaniment_small_staff(b: dict[str, float]) -> bool:
+        """Accept a smaller-engraving-size 5-line staff ONLY when it is a true full-width accompaniment/cue staff
+        (aligned left & right with the main system), NEVER a short inline ossia / demonstration example snippet."""
+        b_sp = (b["y1"] - b["y0"]) / 4.0
+        if b_sp < main_sp * 0.42:
+            return False
+        bw = b["x1"] - b["x0"]
+        # Check horizontal 5-line continuity across all 3 horizontal thirds of [b.x0, b.x1]
+        y_a = max(0, int(round(b["y0"] - 0.8 * b_sp)))
+        y_b = min(h, int(round(b["y1"] + 0.8 * b_sp)))
+        x_a = max(0, int(round(b["x0"])))
+        x_b = min(w, int(round(b["x1"])))
+        if y_b <= y_a + 4 or x_b <= x_a + 60:
+            return False
+        p50_l = float(np.percentile(gray[::4, ::4], 50)) if gray.size else 255.0
+        thr_l = 215 if p50_l >= 245.0 else min(215, max(120, int(round(p50_l - 38.0))))
+        patch_d = (gray[y_a:y_b, x_a:x_b] < thr_l).astype(np.uint8)
+        hk = max(14, int(round(b_sp * 2.2)))
+        h_only = cv2.morphologyEx(
+            cv2.morphologyEx(patch_d, cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8)),
+            cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (hk, 1)),
+        )
+        pw = h_only.shape[1]
+        t1, t2 = pw // 3, (2 * pw) // 3
+        c_l = float(h_only[:, :t1].mean(axis=1).max()) if t1 > 0 else 0.0
+        c_m = float(h_only[:, t1:t2].mean(axis=1).max()) if t2 > t1 else 0.0
+        c_r = float(h_only[:, t2:].mean(axis=1).max()) if pw > t2 else 0.0
+        if min(c_l, c_m, c_r) < 0.22:
+            return False
+
+        # Case 1: Full-width system alignment against page main system [main_x0, main_x1]
+        tol_l = max(8.0 * main_sp, 0.12 * float(w))
+        tol_r = max(6.0 * main_sp, 0.08 * float(w))
+        if bw >= main_w * 0.72 and b["x0"] <= main_x0 + tol_l and b["x1"] >= main_x1 - tol_r:
+            return True
+
+        # Case 2: Legitimately short final system of a movement — must match its immediately adjacent main-size staff!
+        b_mid = 0.5 * (b["y0"] + b["y1"])
+        nearest_main = min(main_boxes, key=lambda mb: abs(0.5 * (mb["y0"] + mb["y1"]) - b_mid))
+        if abs(0.5 * (nearest_main["y0"] + nearest_main["y1"]) - b_mid) <= 22.0 * main_sp:
+            nw = max(1.0, nearest_main["x1"] - nearest_main["x0"])
+            if (
+                bw >= nw * 0.80
+                and abs(b["x0"] - nearest_main["x0"]) <= tol_l * 0.75
+                and abs(b["x1"] - nearest_main["x1"]) <= tol_r
+            ):
+                return True
+        return False
+
+    filtered_kept: list[dict[str, float]] = []
+    for b in kept:
+        b_sp = (b["y1"] - b["y0"]) / 4.0
+        if b_sp < main_sp * 0.80:
+            if not _is_fullwidth_accompaniment_small_staff(b):
+                continue
+        filtered_kept.append(b)
+    if filtered_kept:
+        kept = filtered_kept
+
+    # Repair any still-truncated x0/x1 on kept 5-line staves (e.g. find_staves stopped at dense chords mid-system)
+    p50_ext = float(np.percentile(gray[::4, ::4], 50)) if gray.size else 255.0
+    thr_ext = 215 if p50_ext >= 245.0 else min(215, max(120, int(round(p50_ext - 38.0))))
+    for b in kept:
+        b_sp = max(4.5, (b["y1"] - b["y0"]) / 4.0)
+        if b["x1"] < main_x1 - 4.0 * main_sp or b["x0"] > main_x0 + 6.0 * main_sp:
+            ya_e = max(0, int(round(b["y0"] - 0.8 * b_sp)))
+            yb_e = min(h, int(round(b["y1"] + 0.8 * b_sp)))
+            if yb_e > ya_e + 4:
+                band_e = (gray[ya_e:yb_e, :] < thr_ext).astype(np.uint8)
+                hk_e = max(16, int(round(b_sp * 2.2)))
+                ho_e = cv2.morphologyEx(
+                    cv2.morphologyEx(band_e, cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8)),
+                    cv2.MORPH_OPEN,
+                    cv2.getStructuringElement(cv2.MORPH_RECT, (hk_e, 1)),
+                )
+                csum = ho_e.sum(axis=0)
+                hits = np.where(csum >= 3)[0]
+                if hits.size < max(40, int(w * 0.22)):
+                    hits = np.where(csum >= 2)[0]
+                if hits.size >= max(40, int(w * 0.22)):
+                    nx0, nx1 = float(hits[0]), float(hits[-1])
+                    if nx0 >= main_x0 - 6.0 * main_sp:
+                        b["x0"] = min(b["x0"], nx0)
+                    if nx1 <= main_x1 + 6.0 * main_sp:
+                        b["x1"] = max(b["x1"], nx1)
+
+    med_sp = main_sp
     ref_x0 = float(np.median([b["x0"] for b in kept]))
     ref_x1 = float(np.median([b["x1"] for b in kept]))
 
@@ -1327,7 +1491,7 @@ def detect_page_staves_and_systems(
             y1=b["y1"],
             x0=b["x0"],
             x1=b["x1"],
-            sp=max(5.0, min(max_valid_sp, (b["y1"] - b["y0"]) / 4.0)),
+            sp=max(4.5, min(max_valid_sp, (b["y1"] - b["y0"]) / 4.0)),
             staff_type="5-line",
             source="find_staves",
         )
@@ -1335,6 +1499,8 @@ def detect_page_staves_and_systems(
     ]
 
     # Step A: Rescue missed 5-line staves (above #1, inter-staff gaps, and below #N)
+    # Run BOTH at main_sp AND (when dual-size accompaniment staves are present on this page) at the
+    # small accompaniment scale — strictly gated by `_is_fullwidth_accompaniment_small_staff`!
     xa, xb = int(ref_x0), int(ref_x1)
     if len(anchors) >= 1 and (xb - xa) >= 80:
         gaps = sorted(max(0.0, anchors[i + 1].y0 - anchors[i].y1) for i in range(len(anchors) - 1))
@@ -1360,6 +1526,31 @@ def detect_page_staves_and_systems(
         anchors.extend(rescued_5)
         anchors.sort(key=lambda a: a.mid)
 
+        # Dual-scale small accompaniment rescue pass: if this page already has >= 1 verified full-width
+        # small accompaniment staff (sp < 0.80 * med_sp), also scan remaining wide gaps at that exact small scale!
+        small_sps_now = [a.sp for a in anchors if a.sp < med_sp * 0.80]
+        if small_sps_now:
+            small_sp = float(np.median(small_sps_now))
+            sm_bands: list[tuple[int, int]] = []
+            if anchors[0].y0 > 5.0 * small_sp:
+                sm_bands.append((0, int(anchors[0].y0 - 1.0 * small_sp)))
+            for i in range(len(anchors) - 1):
+                ya_s = int(anchors[i].y1 + 1.0 * small_sp)
+                yb_s = int(anchors[i + 1].y0 - 1.0 * small_sp)
+                if yb_s - ya_s >= int(4.2 * small_sp):
+                    sm_bands.append((ya_s, yb_s))
+            if h - anchors[-1].y1 > 5.0 * small_sp:
+                sm_bands.append((int(anchors[-1].y1 + 1.0 * small_sp), h - 1))
+            rescued_sm: list[StaffAnchor] = []
+            for sya, syb in sm_bands:
+                for c_sm in _rescue_all_5line_in_band(gray, sya, syb, xa, xb, small_sp, min_score=0.28):
+                    cand_d = {"y0": c_sm.y0, "y1": c_sm.y1, "x0": c_sm.x0, "x1": c_sm.x1}
+                    if _is_fullwidth_accompaniment_small_staff(cand_d):
+                        rescued_sm.append(c_sm)
+            if rescued_sm:
+                anchors.extend(rescued_sm)
+                anchors.sort(key=lambda a: a.mid)
+
         # Step B: Scan ALL remaining non-5-line bands (top margin, inter-5-line gaps, bottom margin)
         # for stacked 1-line percussion staves (handles percussion ABOVE, BETWEEN, or BELOW 5-line staves!)
         bands_1line: list[tuple[int, int]] = []
@@ -1374,9 +1565,12 @@ def detect_page_staves_and_systems(
             bands_1line.append((int(anchors[-1].y1 + 1.3 * med_sp), h - 1))
 
         rescued_1: list[StaffAnchor] = []
+        five_line_guard = [(a.y0 - 0.8 * a.sp, a.y1 + 0.8 * a.sp) for a in anchors if a.staff_type != "1-line"]
         for sya, syb in bands_1line:
             cands1 = _detect_all_single_lines_in_band(gray, sya, syb, xa, xb, med_sp, min_coverage=0.46)
             for c1 in cands1:
+                if any(gy0 <= c1.mid <= gy1 for gy0, gy1 in five_line_guard):
+                    continue
                 if _is_valid_1line_percussion_staff(gray, c1, ref_x0, ref_x1, med_sp):
                     rescued_1.append(c1)
         anchors.extend(rescued_1)
@@ -2642,6 +2836,12 @@ def _build_pass_b_prompt(
     local_desc = ", ".join(f"系统{s}: {c}行" for s, c in sorted(sys_counts.items()))
     prev_txt = json.dumps(prev_page_state, ensure_ascii=False) if prev_page_state else "无（这是首分析页）"
     master_txt = json.dumps(master_summary, ensure_ascii=False)
+    band_clef_hint = " / TAB" if enable_band_extension else ""
+    band_note = (
+        '\n- 【Band 扩展已开启】带 `T` 标或行首有竖排 T A B 字样的行，`staff_type` 填 `"tab"` 并补充 `"staff_lines": 6`（或 4/5/7/8）、`clef` 填 `"TAB"`；成对的五线谱 + TAB 谱填入相同的 `players` 和 `grand_staff_group`；架子鼓行 `staff_type` 填 `"drum-kit"`、`transposition_key` 填 `"unpitched"`、`clef` 填 `"perc"`；同系统同名多轨按从上到下显式编号（如 Electric Bass 1 / Electric Bass 2）；无左缘文字标签时按同系统周边乐队语境推断（如被吉他/贝斯/架子鼓包围的无标签双行花括号大谱表优先判为 `Electric Piano`，勿在未印出 `Organ` 时误猜为管风琴）。'
+        if enable_band_extension
+        else ""
+    )
 
     return f"""现在分析 PDF 第 {page_no} 页（图 1 为带 #1..#{len(anchors)} 红标的整页图，图 2 为高分辨率左缘条）。
 本地几何初检候选结果：共 {len(anchors)} 条行（{local_desc}）。
@@ -2716,8 +2916,7 @@ def _build_pass_b_prompt(
 - grand_staff_group 常规仅限钢琴/竖琴/钢片琴/羽管键琴等 2 行大谱表乐器填相同字符串（如 "Harp 1"、"Piano"），长笛/圆号/单簧管等管乐合用花括号务必填 null！
 - 仅当识别到管风琴（Organ / Orgel / Orgue / 管风琴）或双排键/电子管风琴（Electone / STAGEA / エレクトーン / 双排键 / Upper·Lower·Pedal / U.K.·L.K.·P.K.）时，才允许将同一系统的 3 行（上键盘+下键盘+脚键盘）或 4 行（3 层手键盘+脚键盘）填入相同的 grand_staff_group（如 "Organ" / "Electone"）；非管风琴/双排键乐器严禁合并 3–4 行！
 - 德语总谱中 kl. Fl. / kleine Flöte(n) 务必标为 Piccolo（短笛，高八度），gr. Fl. / große Flöte(n) 才是 Flute（长笛）。
-- clef 用标准码：G2 / C3 / C4 / F4 / perc{(" / TAB" if enable_band_extension else "")}。{("""
-- 【Band 扩展已开启】带 `T` 标或行首有竖排 T A B 字样的行，`staff_type` 填 `"tab"` 并补充 `"staff_lines": 6`（或 4/5/7/8）、`clef` 填 `"TAB"`；成对的五线谱 + TAB 谱填入相同的 `players` 和 `grand_staff_group`；架子鼓行 `staff_type` 填 `"drum-kit"`、`transposition_key` 填 `"unpitched"`、`clef` 填 `"perc"`；同系统同名多轨按从上到下显式编号（如 Electric Bass 1 / Electric Bass 2）；无左缘文字标签时按同系统周边乐队语境推断（如被吉他/贝斯/架子鼓包围的无标签双行花括号大谱表优先判为 `Electric Piano`，勿在未印出 `Organ` 时误猜为管风琴）。""" if enable_band_extension else "")}"""
+- clef 用标准码：G2 / C3 / C4 / F4 / perc{band_clef_hint}。{band_note}"""
 
 
 # ---------------------------------------------------------------------------
@@ -3029,11 +3228,24 @@ def refine_tracks_common_refinement(
             _text_has_vocal_cue(m) or _text_has_vocal_cue(str(player_meta[m].get("canonical_instrument") or ""))
             for m in members
         )
+        _kb_keys = (
+            "piano", "klavier", "pianoforte", "organ", "orgue", "orgel", "electone", "stagea",
+            "harpsichord", "clavecin", "celest", "harmonium", "accordion", "keyboard", "synthesizer",
+            "钢琴", "管风琴", "双排键", "电子管风琴", "羽管键琴", "钢片琴", "手风琴", "键盘",
+        )
+        is_keyboard_track = (not is_perc_track) and (not is_vocal_track) and any(
+            any(k in _norm_text(f"{m} {player_meta[m].get('canonical_instrument') or ''}") for k in _kb_keys)
+            for m in members
+        )
         track_entry: dict[str, Any] = {
             "track_id": tid,
             "name": display_name,
             "members": members,
-            "family": "percussion" if is_perc_track else ("vocal" if is_vocal_track else "winds_brass_harp"),
+            "family": (
+                "percussion"
+                if is_perc_track
+                else ("vocal" if is_vocal_track else ("keyboard" if is_keyboard_track else "winds_brass_harp"))
+            ),
             "pitch_mode": pitch_mode,
             "max_staves": grand_staves_n if (is_grand or has_tab_pair) else 1,
             "staff_type": resolved_staff_type,
@@ -3506,12 +3718,13 @@ def generate_markdown_report(roster: dict[str, Any], *, lang: str | None = None)
     not_printed = R("not_printed")
     not_printed_page = R("not_printed_page")
     band_badge = f" · **{R('band_ext_on')}**" if roster.get("band_extension") else ""
+    contemp_badge = f" · **{R('contemporary_ext_on')}**" if roster.get("contemporary_extension") else ""
 
     lines: list[str] = [
         f"# {R('report_title', title=title_str)}",
         "",
         f"- **{R('src_pdf')}**: `{roster.get('pdf_path', '')}` ({R('pages_analyzed')}: `{roster.get('pages_spec', '')}`)",
-        f"- **{R('run_mode')}**: `{roster.get('run_mode', '')}` · {R('vision_model')}: `{metrics.get('vision_model', 'local-only')}`{band_badge}",
+        f"- **{R('run_mode')}**: `{roster.get('run_mode', '')}` · {R('vision_model')}: `{metrics.get('vision_model', 'local-only')}`{band_badge}{contemp_badge}",
         f"- **{R('pages_summary')}**: {R('active_pages', n=len(active_list))} · {R('excluded_pages', n=len(excluded_list), desc=excl_desc)}",
         f"- **{R('timing_usage')}**: {R('elapsed_val', sec=metrics.get('elapsed_sec', 0), geom=metrics.get('local_geom_sec', 0))}, API `{metrics.get('api_calls', 0)}`, Tokens `{metrics.get('usage', {}).get('total_tokens', 0)}`",
         f"- **{R('track_scale')}**: {R('track_scale_val', tracks=len(tracks), staves=total_max_staves)}",
@@ -3788,6 +4001,7 @@ def run_step2_roster(
     *,
     local_only: bool = False,
     enable_band_extension: bool = False,
+    enable_contemporary_extension: bool = False,
     mode: str = "sequential",
     workers: int = 4,
     include_left_strip: bool = True,
@@ -3931,6 +4145,7 @@ def run_step2_roster(
             usage_acc=usage_acc,
             emit_cb=_emit,
             enable_band_extension=enable_band_extension,
+            enable_contemporary_extension=enable_contemporary_extension,
         )
 
     # 2. Pass A: Smart front-page selection (up to 1 non-blank cover/front page for title/composer
@@ -4447,6 +4662,7 @@ def run_step2_roster(
         "pages_spec": pages_spec,
         "run_mode": mode,
         "band_extension": bool(enable_band_extension),
+        "contemporary_extension": bool(enable_contemporary_extension),
         "active_music_pages": active_music_pages,
         "excluded_pages": excluded_pages,
         "metadata": metadata,

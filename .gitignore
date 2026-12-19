@@ -26,6 +26,7 @@ AGENTS.md
 vendor/copisteria/models/*.pt
 vendor/copisteria/models/*.onnx
 vendor/copisteria/models/small/
+vendor/bachi/weights/
 app/static/soundfonts/*.sf3
 app/static/soundfonts/*.sf2
 

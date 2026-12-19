@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 TYPE_TO_QUARTERS: dict[str, Fraction] = {
+    "maxima": Fraction(32, 1),
+    "long": Fraction(16, 1),
     "breve": Fraction(8, 1),
     "whole": Fraction(4, 1),
     "half": Fraction(2, 1),
@@ -24,9 +26,11 @@ TYPE_TO_QUARTERS: dict[str, Fraction] = {
     "64th": Fraction(1, 16),
     "128th": Fraction(1, 32),
     "256th": Fraction(1, 64),
+    "512th": Fraction(1, 128),
+    "1024th": Fraction(1, 256),
 }
 
-PITCH_RE = re.compile(r"^([A-Ga-g])(##|bb|x|#\+|b-|#|-|\+|b)?(-?\d)$")
+PITCH_RE = re.compile(r"^([A-Ga-g])(###|bbb|##|bb|x|#\+|b-|#|-|\+|b)?(-?\d)$")
 
 ALTER_MAP: dict[str, float] = {
     "": 0.0,
@@ -35,6 +39,8 @@ ALTER_MAP: dict[str, float] = {
     "##": 2.0,
     "x": 2.0,
     "bb": -2.0,
+    "###": 3.0,
+    "bbb": -3.0,
     "+": 0.5,
     "-": -0.5,
     "#+": 1.5,
@@ -60,6 +66,8 @@ CLEF_DEFAULTS: dict[str, tuple[str, int, int]] = {
     "percussion": ("percussion", 2, 0),
     "TAB": ("TAB", 5, 0),
     "tab": ("TAB", 5, 0),
+    "none": ("none", 0, 0),
+    "jianpu": ("jianpu", 0, 0),
 }
 
 # Diatonic step (C=0..B=6) and octave of the middle line (staff_pos == 0)
@@ -115,6 +123,10 @@ def format_pitch(step: str, alter: float | int | None, octave: int) -> str:
             acc = "##"
         elif abs(val + 2.0) < 1e-6:
             acc = "bb"
+        elif abs(val - 3.0) < 1e-6:
+            acc = "###"
+        elif abs(val + 3.0) < 1e-6:
+            acc = "bbb"
         elif abs(val - 0.5) < 1e-6:
             acc = "+"
         elif abs(val + 0.5) < 1e-6:
@@ -159,6 +171,10 @@ def parse_clef_code(clef_code: str | dict[str, Any] | None) -> tuple[str, int, i
         return ("percussion", 2, 0)
     if low == "tab":
         return ("TAB", 5, 0)
+    if low == "none":
+        return ("none", 0, 0)
+    if low == "jianpu":
+        return ("jianpu", 0, 0)
     return ("G", 2, 0)
 
 
@@ -364,22 +380,179 @@ def resolve_drum_piece(
     return ck, m, ds, do, (notehead or nh), nm, vc
 
 
-def parse_time_sig(ts: str | None) -> tuple[int, int, Fraction] | None:
-    """Parse '4/4', '3/8', 'C', 'C|' -> (beats, beat_type, quarters_per_bar)."""
+_VALID_TIME_SYMBOLS = {"common", "cut", "single-number", "note", "dotted-note", "normal"}
+_VALID_TIME_RELATIONS = {"parentheses", "bracket", "equals", "slash", "space", "hyphen"}
+
+
+def parse_time_sig_spec(ts: str | dict[str, Any] | None) -> dict[str, Any] | None:
+    """Parse standard, additive ('4+4+3/16'), compound ('2/4+3/8'), irrational ('5/12'),
+    senza-misura ('senza-misura'), or dict time signature specs into a structured MusicXML 4.0 dict.
+
+    Returns None when empty or unparseable.
+    """
     if not ts:
         return None
-    s = str(ts).strip()
+    symbol: str | None = None
+    inter_raw: Any = None
+    inter_rel: str = "parentheses"
+    senza_text: str = ""
+    if isinstance(ts, dict):
+        if ts.get("senza_misura") or ts.get("senza-misura"):
+            sv = ts.get("senza_misura") if "senza_misura" in ts else ts.get("senza-misura")
+            senza_text = "" if isinstance(sv, bool) else str(sv or "").strip()
+            return {
+                "senza_misura": True,
+                "senza_misura_text": senza_text,
+                "pairs": [],
+                "groups_q": None,
+                "total_beats": 0,
+                "beat_type": 4,
+                "quarters_per_bar": Fraction(0, 1),
+                "symbol": None,
+                "interchangeable": None,
+                "canonical_key": f"senza-misura:{senza_text}",
+            }
+        raw_sym = str(ts.get("symbol") or "").strip().lower()
+        if raw_sym in _VALID_TIME_SYMBOLS:
+            symbol = raw_sym
+        inter_raw = ts.get("interchangeable")
+        if isinstance(inter_raw, dict):
+            rel_s = str(inter_raw.get("relation") or "parentheses").strip().lower()
+            if rel_s in _VALID_TIME_RELATIONS:
+                inter_rel = rel_s
+            inter_raw = inter_raw.get("time_sig") or inter_raw.get("value")
+        s = str(ts.get("time_sig") or ts.get("value") or "").strip()
+        if not s and ts.get("beats") is not None and ts.get("beat_type") is not None:
+            s = f"{ts['beats']}/{ts['beat_type']}"
+    else:
+        s = str(ts).strip()
+
+    if not s:
+        return None
+    low = s.lower()
+    if low in ("senza-misura", "senza_misura", "senza misura", "unmetered", "free", "none"):
+        return {
+            "senza_misura": True,
+            "senza_misura_text": "",
+            "pairs": [],
+            "groups_q": None,
+            "total_beats": 0,
+            "beat_type": 4,
+            "quarters_per_bar": Fraction(0, 1),
+            "symbol": None,
+            "interchangeable": None,
+            "canonical_key": "senza-misura:",
+        }
     if s.upper() == "C":
-        return 4, 4, Fraction(4, 1)
-    if s.upper() in ("C|", "CUT", "2/2"):
-        return 2, 2, Fraction(4, 1)
-    m = re.match(r"^(\d+)\s*/\s*(\d+)$", s)
-    if not m:
+        return {
+            "senza_misura": False,
+            "senza_misura_text": "",
+            "pairs": [("4", 4)],
+            "groups_q": None,
+            "total_beats": 4,
+            "beat_type": 4,
+            "quarters_per_bar": Fraction(4, 1),
+            "symbol": symbol or "common",
+            "interchangeable": None,
+            "canonical_key": f"4/4|sym={symbol or 'common'}",
+        }
+    if s.upper() in ("C|", "CUT"):
+        return {
+            "senza_misura": False,
+            "senza_misura_text": "",
+            "pairs": [("2", 2)],
+            "groups_q": None,
+            "total_beats": 2,
+            "beat_type": 2,
+            "quarters_per_bar": Fraction(4, 1),
+            "symbol": symbol or "cut",
+            "interchangeable": None,
+            "canonical_key": f"2/2|sym={symbol or 'cut'}",
+        }
+
+    # Optional inline interchangeable form e.g. "3/4 (6/8)"
+    if inter_raw is None:
+        m_inter = re.match(r"^(.+?)\s*\(\s*([^()]+)\s*\)\s*$", s)
+        if m_inter and "/" in m_inter.group(1) and "/" in m_inter.group(2):
+            s = m_inter.group(1).strip()
+            inter_raw = m_inter.group(2).strip()
+            inter_rel = "parentheses"
+
+    # Parse one or more fraction parts:
+    # - Simple: "4/4", "5/12"
+    # - Additive numerator: "4+4+3/16", "(4+4+3)/16", "3+2+2/8"
+    # - Compound multi-fraction: "2/4+3/8", "3/4 + 2/8 + 1/16"
+    s_clean = s.replace(" ", "")
+    frac_chunks = re.findall(r"\(?(\d+(?:\+\d+)*)\)?/(\d+)", s_clean)
+    # Ensure entire string consists solely of valid fraction chunks joined by '+'
+    reconstructed = "+".join(f"{num}/{den}" for num, den in frac_chunks)
+    if not frac_chunks or reconstructed != s_clean.replace("(", "").replace(")", ""):
         return None
-    beats, bt = int(m.group(1)), int(m.group(2))
-    if beats <= 0 or bt <= 0:
+
+    pairs: list[tuple[str, int]] = []
+    groups_q: list[Fraction] = []
+    total_q = Fraction(0, 1)
+    lcm_den = 1
+    is_additive_or_compound = len(frac_chunks) > 1
+    for num_str, den_str in frac_chunks:
+        bt = int(den_str)
+        if bt <= 0:
+            return None
+        parts_n = [int(x) for x in num_str.split("+") if x]
+        if not parts_n or any(n <= 0 for n in parts_n):
+            return None
+        if len(parts_n) > 1:
+            is_additive_or_compound = True
+        pairs.append((num_str, bt))
+        if len(parts_n) > 1:
+            for pn in parts_n:
+                groups_q.append(Fraction(pn * 4, bt))
+        else:
+            groups_q.append(Fraction(parts_n[0] * 4, bt))
+        total_q += Fraction(sum(parts_n) * 4, bt)
+        from math import lcm as _math_lcm
+        lcm_den = _math_lcm(lcm_den, bt)
+
+    if total_q <= 0:
         return None
-    return beats, bt, Fraction(beats * 4, bt)
+    total_beats = int(total_q * lcm_den / 4)
+
+    inter_spec = None
+    if inter_raw:
+        inter_parsed = parse_time_sig_spec(inter_raw)
+        if inter_parsed and inter_parsed.get("pairs"):
+            inter_spec = {
+                "pairs": inter_parsed["pairs"],
+                "relation": inter_rel,
+            }
+
+    canon_pairs = "+".join(f"{b}/{d}" for b, d in pairs)
+    canon_key = canon_pairs
+    if symbol:
+        canon_key += f"|sym={symbol}"
+    if inter_spec:
+        canon_key += "|int=" + "+".join(f"{b}/{d}" for b, d in inter_spec["pairs"])
+
+    return {
+        "senza_misura": False,
+        "senza_misura_text": "",
+        "pairs": pairs,
+        "groups_q": groups_q if is_additive_or_compound else None,
+        "total_beats": total_beats,
+        "beat_type": lcm_den,
+        "quarters_per_bar": total_q,
+        "symbol": symbol,
+        "interchangeable": inter_spec,
+        "canonical_key": canon_key,
+    }
+
+
+def parse_time_sig(ts: str | dict[str, Any] | None) -> tuple[int, int, Fraction] | None:
+    """Parse '4/4', '3/8', 'C', 'C|', '4+4+3/16', '2/4+3/8' -> (beats, beat_type, quarters_per_bar)."""
+    spec = parse_time_sig_spec(ts)
+    if spec is None or spec.get("senza_misura"):
+        return None
+    return int(spec["total_beats"]), int(spec["beat_type"]), spec["quarters_per_bar"]
 
 
 _TREMOLO_TYPE_ALIASES: dict[str, str] = {
@@ -465,20 +638,25 @@ def event_quarters(ev: dict[str, Any]) -> Fraction:
         base = base * Fraction(7, 4)
     elif dots == 3:
         base = base * Fraction(15, 8)
+    tups_list = ev.get("tuplets")
     tup = ev.get("tuplet")
-    if isinstance(tup, dict):
-        act = int(tup.get("actual") or 0)
-        norm = int(tup.get("normal") or 0)
+    active_tups: list[dict[str, Any]] = []
+    if isinstance(tups_list, list) and tups_list:
+        active_tups = [t for t in tups_list if isinstance(t, dict)]
+    elif isinstance(tup, dict):
+        active_tups = [tup]
+    for td in active_tups:
+        act = int(td.get("actual") or 0)
+        norm = int(td.get("normal") or 0)
         if act > 0 and norm > 0:
             base = base * Fraction(norm, act)
     _, trem_type = parse_tremolo(ev)
     if trem_type in ("start", "stop"):
         # Two-note alternating tremolo: printed notehead shows total span,
         # while each member sounds for 1/2 its written duration (2:1 time-modification).
-        already_2_1 = (
-            isinstance(tup, dict)
-            and int(tup.get("actual") or 0) == 2
-            and int(tup.get("normal") or 0) == 1
+        already_2_1 = any(
+            int(td.get("actual") or 0) == 2 and int(td.get("normal") or 0) == 1
+            for td in active_tups
         )
         if not already_2_1:
             base = base * Fraction(1, 2)
@@ -679,6 +857,7 @@ class Step4UnitJob:
     is_tab_pair: bool = False
     tab_lines: int = 0
     band_extension: bool = False
+    contemporary_extension: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @property

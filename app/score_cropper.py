@@ -400,10 +400,14 @@ def _detect_system_measure_grid(
             y1 = min(h - 1, int(round(y1_f)))
             if y1 <= y0 + 2:
                 continue
+            # Use each staff's own spacing (critical on dual-size chamber scores where Violin/Cello sp~6.8px
+            # sits above Piano sp~12.2px — a 25px global kernel would erase slightly tilted 26px small barlines!).
+            st_sp_v = max(4.5, float(st.get("sp") or ((y1_f - y0_f) / 4.0) or med_sp))
+            st_v_kern = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(5, int(round(st_sp_v * 2.0)))))
             sub = ink[y0 : y1 + 1, xa : xb + 1]
             # Dilate slightly horizontally (3px) BEFORE vertical opening to handle slight scan tilt/jitter
             sub_dil = cv2.dilate(sub, np.ones((1, 3), np.uint8))
-            sub_vert = cv2.morphologyEx(sub_dil, cv2.MORPH_OPEN, v_kern)
+            sub_vert = cv2.morphologyEx(sub_dil, cv2.MORPH_OPEN, st_v_kern)
             col_cov = sub_vert.mean(axis=0).astype(np.float32)
             if n_st >= 2:
                 col_cov = cv2.dilate(col_cov.reshape(1, -1), np.ones((1, 5), np.uint8)).ravel()
@@ -474,6 +478,21 @@ def _detect_system_measure_grid(
         idx_c = max(0, min(span_w - 1, int(round(px_val - xa))))
         return float(cor_vert_cov[idx_c])
 
+    def _cor_stripe_cov(xi: int, ya_c: int, yb_c: int, max_shift: int = 3) -> float:
+        """Best 3px-wide unbroken vertical barline coverage inside [xi-max_shift .. xi+max_shift].
+        Tolerates slight scan tilt across tall multi-staff systems without blurring wider ink."""
+        best_v = 0.0
+        for dx in range(-max_shift, max_shift + 1):
+            cx = xi + dx
+            csub = ink[ya_c:yb_c, max(0, cx - 1) : min(w, cx + 2)]
+            if csub.size:
+                v = float(csub.max(axis=1).mean())
+                if v > best_v:
+                    best_v = v
+                    if best_v >= 0.99:
+                        break
+        return best_v
+
     def _max_cor_in_pairs(px_val: float, pairs: list[tuple[int, int]]) -> float:
         if not pairs:
             return 0.0
@@ -484,9 +503,7 @@ def _detect_system_measure_grid(
             yb_c = min(h, gyb)
             if yb_c <= ya_c + 2:
                 continue
-            csub = ink[ya_c:yb_c, max(0, xi - 2) : min(w, xi + 3)]
-            if csub.size:
-                best_c = max(best_c, float(csub.max(axis=1).mean()))
+            best_c = max(best_c, _cor_stripe_cov(xi, ya_c, yb_c, max_shift=3))
         return best_c
 
     def _flanking_dirty_ratio(px_val: float) -> float:
@@ -550,8 +567,18 @@ def _detect_system_measure_grid(
             if sy1 <= sy0 + 4:
                 continue
             n_5line += 1
-            ya_s = max(0, int(round(sy0 - 0.9 * med_sp)))
-            yb_s = min(h, int(round(sy1 + 0.9 * med_sp)))
+            st_sp = max(4.5, float(st.get("sp") or ((sy1 - sy0) / 4.0) or med_sp))
+            nh_h_s = max(3, int(round(st_sp * 0.54)))
+            nh_w_s = max(4, int(round(st_sp * 0.60)))
+            nh_kern_s = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (nh_w_s, nh_h_s))
+            v_thick_s = np.ones((max(3, int(round(st_sp * 0.30))), 1), dtype=np.uint8)
+            nh_win_r_s = max(12, int(round(st_sp * 2.2)))
+            nh_max_gap_s = max(1, int(round(st_sp * 0.12)))
+            nh_min_touch_s = max(3, int(round(st_sp * 0.40)))
+            nh_max_sw_s = max(4, int(round(st_sp * 0.42)))
+
+            ya_s = max(0, int(round(sy0 - 0.9 * st_sp)))
+            yb_s = min(h, int(round(sy1 + 0.9 * st_sp)))
 
             s_xa = max(0, xi - 3)
             s_xb = min(w - 1, xi + 3)
@@ -561,11 +588,11 @@ def _detect_system_measure_grid(
             core_cols = [off0 + j for j, v in enumerate(s_col_cov) if v >= 0.55]
             xL = min(core_cols) if core_cols else s_xc
             xR = max(core_cols) if core_cols else s_xc
-            if xR - xL > _nh_max_stroke_w:
+            if xR - xL > nh_max_sw_s:
                 xL, xR = s_xc - 1, s_xc + 1
 
-            wx0 = max(0, s_xc - _nh_win_r)
-            wx1 = min(w, s_xc + _nh_win_r + 1)
+            wx0 = max(0, s_xc - nh_win_r_s)
+            wx1 = min(w, s_xc + nh_win_r_s + 1)
             win = ink[ya_s:yb_s, wx0:wx1]
             if win.size == 0:
                 continue
@@ -573,11 +600,11 @@ def _detect_system_measure_grid(
             rxR = xR - wx0
 
             # Strip 1-2px horizontal staff lines while keeping solid noteheads intact
-            thick = cv2.morphologyEx(win, cv2.MORPH_OPEN, _v_thick_kern)
+            thick = cv2.morphologyEx(win, cv2.MORPH_OPEN, v_thick_s)
             no_stroke = thick.copy()
             no_stroke[:, max(0, rxL) : min(no_stroke.shape[1], rxR + 1)] = 0
 
-            blobs = cv2.morphologyEx(no_stroke, cv2.MORPH_OPEN, _nh_kern)
+            blobs = cv2.morphologyEx(no_stroke, cv2.MORPH_OPEN, nh_kern_s)
             n_cc, _, stats, _ = cv2.connectedComponentsWithStats(blobs, connectivity=8)
 
             for cid in range(1, n_cc):
@@ -586,31 +613,36 @@ def _detect_system_measure_grid(
                 bw = int(stats[cid, cv2.CC_STAT_WIDTH])
                 bh = int(stats[cid, cv2.CC_STAT_HEIGHT])
                 bx2 = bx + bw - 1
-                # Ignore long flat horizontal beams
-                if bw > int(round(med_sp * 2.4)) and bh < int(round(med_sp * 0.72)):
+                # Ignore flat horizontal slurs, ties, hairpins, and beams crossing the barline
+                # (real noteheads have compact oval aspect ratio bw/bh ~ 1.0-1.6 and do not span to crop edges!)
+                if (
+                    (bw >= int(round(st_sp * 1.45)) and bh <= int(round(st_sp * 0.78)))
+                    or (float(bw) / float(max(1, bh)) >= 2.0 and bh <= int(round(st_sp * 0.85)))
+                    or ((bx == 0 or bx2 >= win.shape[1] - 1) and bh <= int(round(st_sp * 0.85)))
+                ):
                     continue
                 y_r0 = max(0, by)
                 y_r1 = min(thick.shape[0], by + bh)
                 # Require the vertical stroke itself to exist across these rows (excludes dynamics like 'ff' below the barline)
                 stroke_rows = int((win[y_r0:y_r1, max(0, rxL) : min(win.shape[1], rxR + 1)].max(axis=1) > 0).sum())
-                if stroke_rows < _nh_min_touch:
+                if stroke_rows < nh_min_touch_s:
                     continue
                 if bx2 < rxL:
                     dist = rxL - 1 - bx2
-                    if dist <= _nh_max_gap:
+                    if dist <= nh_max_gap_s:
                         slit = thick[y_r0:y_r1, bx2:rxL]
                         white_cols = int((slit.sum(axis=0) == 0).sum()) if slit.size else 0
                         touch_rows = int((thick[y_r0:y_r1, max(0, rxL - 1)] > 0).sum())
-                        if white_cols == 0 and touch_rows >= _nh_min_touch:
+                        if white_cols == 0 and touch_rows >= nh_min_touch_s:
                             fused += 1
                             break
                 elif bx > rxR:
                     dist = bx - (rxR + 1)
-                    if dist <= _nh_max_gap:
+                    if dist <= nh_max_gap_s:
                         slit = thick[y_r0:y_r1, rxR + 1 : bx + 1]
                         white_cols = int((slit.sum(axis=0) == 0).sum()) if slit.size else 0
                         touch_rows = int((thick[y_r0:y_r1, min(thick.shape[1] - 1, rxR + 1)] > 0).sum())
-                        if white_cols == 0 and touch_rows >= _nh_min_touch:
+                        if white_cols == 0 and touch_rows >= nh_min_touch_s:
                             fused += 1
                             break
         return (float(fused) / float(max(1, n_5line)), fused, n_5line)
@@ -674,11 +706,15 @@ def _detect_system_measure_grid(
     r = cand_start
     while r <= cand_end:
         if float(combined[r]) >= peak_thresh:
-            best_i, best_s = r, float(combined[r])
+            run_start = r
+            best_s = float(combined[r])
             while r + 1 <= cand_end and float(combined[r + 1]) >= peak_thresh * 0.78:
                 r += 1
                 if float(combined[r]) > best_s:
-                    best_s, best_i = float(combined[r]), r
+                    best_s = float(combined[r])
+            # Center on the peak plateau (avoids -2px left-edge bias from 5px horizontal vote dilation)
+            top_cols = [k for k in range(run_start, r + 1) if float(combined[k]) >= best_s - 0.005]
+            best_i = int(round(float(np.mean(top_cols)))) if top_cols else run_start
             raw_peaks.append((float(xa + best_i), best_s))
         r += 1
 
@@ -698,8 +734,7 @@ def _detect_system_measure_grid(
             yb_c = min(h, gyb)
             if yb_c <= ya_c + 2:
                 continue
-            csub = ink[ya_c:yb_c, max(0, xi - 2) : min(w, xi + 3)]
-            if csub.size and float(csub.max(axis=1).mean()) >= thr:
+            if _cor_stripe_cov(xi, ya_c, yb_c, max_shift=3) >= thr:
                 cnt += 1
         return cnt
 
@@ -714,12 +749,17 @@ def _detect_system_measure_grid(
         # and 2-bar repeat `//` barlines from being falsely rejected by notehead/slash fusion!).
         is_multi_corridor_barline = (n_st >= 4 and solid_cor_cnt >= 2 and v_rat_p >= 0.72)
 
-        f_ratio, _, n5_cnt = _fused_notehead_ratio(px)
-        if (not is_multi_corridor_barline) and n5_cnt >= 1 and f_ratio >= 0.45:
-            continue
+        f_ratio, f_cnt, n5_cnt = _fused_notehead_ratio(px)
         d_ratio = _flanking_dirty_ratio(px)
         g_cor = _max_cor_in_pairs(px, g_pairs)
         m_cor = _max_cor_in_pairs(px, all_cor_pairs)
+        # When an unbroken vertical barline spans EVERY staff in the system AND >= 92% of the grand-staff
+        # inter-hand corridor, relax notehead-fusion tolerance so tight cue/accompaniment staves (e.g. small
+        # Violin/Cello above Piano) or a stray tie grazing 1 hand do not falsely kill a real barline.
+        solid_grand_bar = bool(g_pairs and g_cor >= 0.92 and v_rat_p >= 0.95)
+        f_limit = (0.85 if n5_cnt == 2 else 0.75) if solid_grand_bar else 0.45
+        if (not is_multi_corridor_barline) and n5_cnt >= 1 and f_ratio >= f_limit:
+            continue
         # Rule 1: Grand-staff corridor hard verification (piano/harp/celesta/organ hands bridged by real barline!)
         if (not is_multi_corridor_barline) and g_pairs:
             if g_cor < 0.55 and d_ratio >= 0.45:
@@ -3267,7 +3307,7 @@ def ensure_localized_grid_image(out_dir: Path, safe_name: str, lang: str) -> Pat
         if not page_obj:
             return orig_p
         pno = int(page_obj.get("page_no") or 0)
-        raw_p = out_dir / "pages_raw" / f"page_{pno:03d}.png"
+        raw_p = _resolve_step3_page_image_path(out_dir, page_obj, pno)
         if not raw_p.is_file():
             return orig_p
         _render_page_grid_overlay(
@@ -3632,6 +3672,343 @@ def _reconcile_page_adjacent_symmetry(
     }
 
 
+def _resolve_step3_page_image_path(out_dir: Path, page_obj: dict[str, Any] | None, pno: int) -> Path:
+    """Prefer the per-system rectified page image when generated in Step 3, falling back cleanly to pages_raw."""
+    if isinstance(page_obj, dict):
+        rect_name = str(page_obj.get("rectified_file") or "").strip()
+        if rect_name:
+            rect_p = out_dir / "step3_crops" / "pages_rectified" / rect_name
+            if rect_p.is_file():
+                return rect_p
+        raw_name = str(page_obj.get("raw_file") or "").strip()
+        if raw_name:
+            raw_p = out_dir / "pages_raw" / raw_name
+            if raw_p.is_file():
+                return raw_p
+    return out_dir / "pages_raw" / f"page_{int(pno):03d}.png"
+
+
+def _estimate_system_geometry_warp(
+    gray: np.ndarray,
+    sys_sts: list[dict[str, Any]],
+    ref_x0: float,
+    ref_x1: float,
+    s_sp: float,
+) -> dict[str, Any] | None:
+    """Measure local per-system staff-line tilt (skew) and vertical paper bowing (curvature) using
+    horizontal morphological opening + 7-strip sub-pixel cross-correlation + robust quadratic fit.
+    Pure local OpenCV/NumPy (zero LLM calls, ~5-15ms/system)."""
+    import math
+
+    h_img, w_img = gray.shape[:2]
+    use_sts = [s for s in sys_sts if s.get("y0") is not None and s.get("y1") is not None]
+    if not use_sts or s_sp < 4.0:
+        return None
+
+    y0 = max(0, int(round(min(float(s["y0"]) for s in use_sts) - 1.5 * s_sp)))
+    y1 = min(h_img, int(round(max(float(s["y1"]) for s in use_sts) + 1.5 * s_sp)))
+    x0 = max(0, int(round(ref_x0 + 5.0 * s_sp)))
+    x1 = min(w_img, int(round(ref_x1 - 1.5 * s_sp)))
+    span_w = x1 - x0
+    if span_w < 200 or (y1 - y0) < 28:
+        return None
+
+    roi = gray[y0:y1, x0:x1]
+    inv = np.clip(255.0 - roi.astype(np.float32), 0.0, 255.0).astype(np.uint8)
+    hk = max(15, int(round(s_sp * 2.2)))
+    hlines = cv2.morphologyEx(inv, cv2.MORPH_OPEN, np.ones((1, hk), np.uint8)).astype(np.float32)
+    if float(hlines.max()) < 10.0:
+        return None
+
+    n_strips = 7
+    sw = max(40, int(round(span_w / 4.5)))
+    centers = np.linspace(sw * 0.5, span_w - sw * 0.5, n_strips)
+    profs: list[np.ndarray] = []
+    for cx in centers:
+        xa = max(0, int(round(cx - sw * 0.5)))
+        xb = min(span_w, int(round(cx + sw * 0.5)))
+        profs.append(hlines[:, xa:xb].mean(axis=1))
+
+    max_step_lag = max(4, int(round(min(10.0, 0.85 * s_sp))))
+
+    def _xcorr_lag(a: np.ndarray, b: np.ndarray, ml: int) -> tuple[float, float]:
+        a0 = a - float(a.mean())
+        b0 = b - float(b.mean())
+        na = float(np.linalg.norm(a0))
+        nb = float(np.linalg.norm(b0))
+        if na < 1e-5 or nb < 1e-5:
+            return 0.0, 0.0
+        n_len = len(a0)
+        lags = list(range(-ml, ml + 1))
+        scores: list[float] = []
+        for lag in lags:
+            if lag >= 0:
+                c = float(np.dot(a0[: n_len - lag], b0[lag:])) / (na * nb)
+            else:
+                c = float(np.dot(a0[-lag:], b0[: n_len + lag])) / (na * nb)
+            scores.append(c)
+        bi = int(np.argmax(scores))
+        best_l = float(lags[bi])
+        if 0 < bi < len(scores) - 1:
+            y_l, y_c, y_r = scores[bi - 1], scores[bi], scores[bi + 1]
+            denom = y_l - 2.0 * y_c + y_r
+            if abs(denom) > 1e-9:
+                best_l += max(-0.5, min(0.5, 0.5 * (y_l - y_r) / denom))
+        return best_l, float(scores[bi])
+
+    rel_y_list = [0.0]
+    confs: list[float] = []
+    for k in range(n_strips - 1):
+        dl, sc = _xcorr_lag(profs[k], profs[k + 1], max_step_lag)
+        rel_y_list.append(rel_y_list[-1] + dl)
+        confs.append(sc)
+
+    med_conf = float(np.median(confs)) if confs else 0.0
+    if med_conf < 0.35:
+        return None
+
+    rel_y = np.array(rel_y_list, dtype=np.float64)
+    x_abs = x0 + centers
+    x_mid = 0.5 * (ref_x0 + ref_x1)
+    u = x_abs - x_mid
+
+    # Robust IRLS quadratic fit: y(u) = a*u^2 + b*u + c
+    w_pts = np.ones(n_strips, dtype=np.float64)
+    coeffs = np.zeros(3, dtype=np.float64)
+    A = np.vstack([u**2, u, np.ones_like(u)]).T
+    for _ in range(3):
+        coeffs, *_ = np.linalg.lstsq(A * w_pts[:, None], rel_y * w_pts, rcond=None)
+        resid = rel_y - A @ coeffs
+        mad = max(0.5, float(np.median(np.abs(resid))) * 1.4826)
+        w_pts = 1.0 / (1.0 + (resid / (2.0 * mad)) ** 2)
+
+    a, b = float(coeffs[0]), float(coeffs[1])
+    full_span = max(1.0, float(ref_x1 - ref_x0))
+    c0 = -a * (full_span**2) / 12.0
+    deg = math.degrees(math.atan(b))
+    dy_lr = b * full_span
+    bow = -a * ((0.5 * full_span) ** 2)
+    u_test = np.linspace(-0.5 * full_span, 0.5 * full_span, 49)
+    max_disp = float(np.max(np.abs(a * (u_test**2) + b * u_test + c0)))
+    sys_h = max(1.0, max(float(s["y1"]) for s in use_sts) - min(float(s["y0"]) for s in use_sts))
+    shear_px = abs(b) * sys_h
+
+    # Verify horizontal staff-line sharpness gain before approving rectification
+    sharp_before = float(np.sum(hlines.mean(axis=1) ** 2))
+    yy, xx = np.mgrid[0 : roi.shape[0], 0 : roi.shape[1]].astype(np.float32)
+    u_roi = (np.float32(x0) + xx) - np.float32(x_mid)
+    y_mid_roi = np.float32(0.5 * roi.shape[0])
+    slope_roi = np.float32(2.0 * a) * u_roi + np.float32(b)
+    map_x = (xx - slope_roi * (yy - y_mid_roi)).astype(np.float32)
+    map_y = (yy + np.float32(a) * (u_roi**2) + np.float32(b) * u_roi + np.float32(c0)).astype(np.float32)
+    hlines_rect = cv2.remap(hlines, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    sharp_after = float(np.sum(hlines_rect.mean(axis=1) ** 2))
+    gain = sharp_after / max(1e-6, sharp_before)
+
+    needs_rectify = (
+        (abs(deg) >= 0.35 or abs(bow) >= max(3.5, 0.30 * s_sp) or max_disp >= max(6.0, 0.50 * s_sp))
+        and abs(deg) <= 4.5
+        and abs(bow) <= 2.5 * s_sp
+        and med_conf >= 0.45
+        and gain >= 1.03
+    )
+    return {
+        "a": a,
+        "b": b,
+        "c0": c0,
+        "x_mid": float(x_mid),
+        "y_mid": float(0.5 * (y0 + y1)),
+        "applied": bool(needs_rectify),
+        "skew_deg": round(deg, 2),
+        "dy_lr_px": round(dy_lr, 1),
+        "bow_px": round(bow, 1),
+        "max_disp_px": round(max_disp, 1),
+        "barline_shear_px": round(shear_px, 1),
+        "sharpness_gain": round(gain, 3),
+        "conf": round(med_conf, 3),
+    }
+
+
+def _resnap_staff_y_on_rectified(
+    gray_rect: np.ndarray,
+    st: dict[str, Any],
+    sx0: float,
+    sx1: float,
+) -> dict[str, Any]:
+    """Re-snap a multi-line staff's y0/y1 onto the exact 5-line horizontal peak after per-system rectification
+    so narrow cue-size staves never drift vertically out of their Step 2 [y0, y1] envelope."""
+    st_type = str(st.get("staff_type") or "5-line")
+    if st_type == "1-line" or st.get("y0") is None or st.get("y1") is None:
+        return st
+    y0_o, y1_o = float(st["y0"]), float(st["y1"])
+    n_lines = int(st.get("staff_lines") or 5)
+    if n_lines < 4 or (y1_o - y0_o) < 12.0:
+        return st
+    sp = float(st.get("sp") or ((y1_o - y0_o) / float(n_lines - 1)))
+    if sp < 4.0:
+        return st
+
+    h_img, w_img = gray_rect.shape[:2]
+    pad = max(10, int(round(1.5 * sp)))
+    ry0 = max(0, int(round(y0_o)) - pad)
+    ry1 = min(h_img, int(round(y1_o)) + pad + 1)
+    rx0 = max(0, int(round(sx0 + 3.0 * sp)))
+    rx1 = min(w_img, int(round(sx1 - 2.0 * sp)))
+    if rx1 <= rx0 + 40 or ry1 <= ry0 + 20:
+        return st
+
+    inv = np.clip(255.0 - gray_rect[ry0:ry1, rx0:rx1].astype(np.float32), 0.0, 255.0).astype(np.uint8)
+    hl = cv2.morphologyEx(inv, cv2.MORPH_OPEN, np.ones((1, max(12, int(round(sp * 2.0)))), np.uint8)).astype(np.float32)
+    prof = hl.mean(axis=1)
+    if float(prof.max()) < 5.0:
+        return st
+
+    best_y0 = y0_o
+    best_sc = -1e9
+    # Strictly bound search to < 0.45 * sp so the 5-line comb can NEVER phase-slip by +/- 1 staff-space onto a beam!
+    max_dy = min(float(max(2, pad - 2)), max(2.0, 0.45 * sp))
+    n_steps = max(9, int(round(max_dy * 8)) + 1)
+    for dy in np.linspace(-max_dy, max_dy, n_steps):
+        cand_y0 = y0_o + float(dy)
+        sc = 0.0
+        ok = True
+        for k in range(n_lines):
+            i0 = int(round(cand_y0 + k * sp - ry0))
+            if i0 < 1 or i0 >= len(prof) - 1:
+                ok = False
+                break
+            sc += float(prof[i0]) + 0.5 * float(prof[i0 - 1] + prof[i0 + 1])
+        if ok and sc > best_sc:
+            best_sc = sc
+            best_y0 = cand_y0
+
+    shift = best_y0 - y0_o
+    if 0.25 <= abs(shift) <= max_dy + 0.1:
+        st_out = dict(st)
+        st_out["y0"] = round(y0_o + shift, 2)
+        st_out["y1"] = round(y1_o + shift, 2)
+        return st_out
+    return st
+
+
+def _rectify_page_systems_for_step3(
+    im_rgb: np.ndarray,
+    gray: np.ndarray,
+    by_sys: dict[int, list[dict[str, Any]]],
+    sorted_sys_ids: list[int],
+    ref_x0: float,
+    ref_x1: float,
+    med_sp: float,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    dict[int, list[dict[str, Any]]],
+    dict[int, dict[str, Any]],
+    bool,
+]:
+    """Per-system local deskew & dewarp before Step 3 barline detection and strip cropping.
+    Applies a piecewise-smooth remap across systems whose skew/bowing exceeds deadband thresholds,
+    then re-snaps staff y0/y1 on rectified systems. Leaves straight systems completely untouched."""
+    h_img, w_img = gray.shape[:2]
+    warps_raw: dict[int, dict[str, Any] | None] = {}
+    warp_summary: dict[int, dict[str, Any]] = {}
+    sys_bounds: dict[int, tuple[float, float]] = {}
+    sys_x_spans: dict[int, tuple[float, float]] = {}
+
+    for pos_s, sidx in enumerate(sorted_sys_ids):
+        sts = sorted(by_sys[sidx], key=lambda s: float(s["y0"]))
+        sys_bounds[sidx] = (
+            min(float(s["y0"]) for s in sts),
+            max(float(s["y1"]) for s in sts),
+        )
+        sx0 = min((float(s.get("x0") or ref_x0) for s in sts), default=float(ref_x0))
+        sx1 = max((float(s.get("x1") or ref_x1) for s in sts), default=float(ref_x1))
+        if pos_s < len(sorted_sys_ids) - 1 and sx1 < float(ref_x1) - 6.0 * med_sp:
+            sx1 = float(ref_x1)
+        sys_x_spans[sidx] = (sx0, sx1)
+        s_sps = sorted(float(s.get("sp") or med_sp) for s in sts)
+        s_sp = float(np.percentile(s_sps, 75)) if len(s_sps) >= 3 else float(np.median(s_sps))
+        wi = _estimate_system_geometry_warp(gray, sts, sx0, sx1, s_sp)
+        warps_raw[sidx] = wi
+        if wi is not None:
+            warp_summary[sidx] = {
+                "applied": wi["applied"],
+                "skew_deg": wi["skew_deg"],
+                "dy_lr_px": wi["dy_lr_px"],
+                "bow_px": wi["bow_px"],
+                "max_disp_px": wi["max_disp_px"],
+                "barline_shear_px": wi["barline_shear_px"],
+                "sharpness_gain": wi["sharpness_gain"],
+                "conf": wi["conf"],
+            }
+        else:
+            warp_summary[sidx] = {"applied": False}
+
+    if not any(wi and wi["applied"] for wi in warps_raw.values()):
+        return im_rgb, gray, by_sys, warp_summary, False
+
+    dx_field = np.zeros((h_img, w_img), dtype=np.float32)
+    dy_field = np.zeros((h_img, w_img), dtype=np.float32)
+    xs_row = np.arange(w_img, dtype=np.float32)
+
+    bands: list[tuple[int, int, int]] = []
+    for i, sidx in enumerate(sorted_sys_ids):
+        b0 = 0 if i == 0 else int(round(0.5 * (sys_bounds[sorted_sys_ids[i - 1]][1] + sys_bounds[sidx][0])))
+        b1 = (
+            h_img
+            if i == len(sorted_sys_ids) - 1
+            else int(round(0.5 * (sys_bounds[sidx][1] + sys_bounds[sorted_sys_ids[i + 1]][0])))
+        )
+        bands.append((sidx, max(0, b0), min(h_img, b1)))
+
+    for sidx, b0, b1 in bands:
+        wi = warps_raw.get(sidx)
+        if not (wi and wi["applied"]) or b1 <= b0:
+            continue
+        yy = np.arange(b0, b1, dtype=np.float32)[:, None]
+        u = (xs_row - np.float32(wi["x_mid"]))[None, :]
+        slope = np.float32(2.0 * wi["a"]) * u + np.float32(wi["b"])
+        dx_field[b0:b1, :] = -slope * (yy - np.float32(wi["y_mid"]))
+        dy_field[b0:b1, :] = np.float32(wi["a"]) * (u**2) + np.float32(wi["b"]) * u + np.float32(wi["c0"])
+
+    # Smoothly blend across inter-system midpoints (16px corridor) to avoid seam artifacts
+    blend_half = 8
+    for i in range(len(bands) - 1):
+        seam_y = bands[i][2]
+        y_lo = max(0, seam_y - blend_half)
+        y_hi = min(h_img, seam_y + blend_half)
+        if y_hi > y_lo + 1:
+            dx_top = dx_field[y_lo, :].copy()
+            dx_bot = dx_field[min(h_img - 1, y_hi), :].copy()
+            dy_top = dy_field[y_lo, :].copy()
+            dy_bot = dy_field[min(h_img - 1, y_hi), :].copy()
+            t = np.linspace(0.0, 1.0, y_hi - y_lo, dtype=np.float32)[:, None]
+            dx_field[y_lo:y_hi, :] = (1.0 - t) * dx_top[None, :] + t * dx_bot[None, :]
+            dy_field[y_lo:y_hi, :] = (1.0 - t) * dy_top[None, :] + t * dy_bot[None, :]
+
+    yy_all, xx_all = np.mgrid[0:h_img, 0:w_img].astype(np.float32)
+    im_rect = cv2.remap(
+        im_rgb,
+        xx_all + dx_field,
+        yy_all + dy_field,
+        cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    gray_rect = cv2.cvtColor(im_rect, cv2.COLOR_RGB2GRAY)
+
+    # Re-snap y0/y1 on rectified systems so thin cue staves stay centered inside [y0, y1]
+    by_sys_out: dict[int, list[dict[str, Any]]] = {}
+    for sidx in sorted_sys_ids:
+        wi = warps_raw.get(sidx)
+        if wi and wi["applied"]:
+            sx0, sx1 = sys_x_spans[sidx]
+            by_sys_out[sidx] = [_resnap_staff_y_on_rectified(gray_rect, st, sx0, sx1) for st in by_sys[sidx]]
+        else:
+            by_sys_out[sidx] = by_sys[sidx]
+
+    return im_rect, gray_rect, by_sys_out, warp_summary, True
+
+
 def run_step3_cropping(
     roster: dict[str, Any],
     out_dir: Path,
@@ -3639,6 +4016,7 @@ def run_step3_cropping(
     window_bars: int = 3,
     window_overlap: int = 1,
     skip_missing_coords: bool = False,
+    rectify_systems: bool = True,
 ) -> dict[str, Any]:
     """Execute Step 3 across all active music pages of a verified Step 2 roster.
     Raises ValueError if any active staff still has `coords_unknown=True` or missing `y0/y1`
@@ -3648,6 +4026,7 @@ def run_step3_cropping(
     score_mode = str(meta.get("score_mode") or "transposing")
     uses_ks = bool(meta.get("uses_key_signatures", True))
     enable_band_extension = bool(roster.get("band_extension"))
+    enable_contemporary_extension = bool(roster.get("contemporary_extension"))
     pages = sorted(roster.get("pages") or [], key=lambda p: int(p.get("page_no", 0)))
 
     # 1. Pre-flight check: block staffs with coords_unknown=True or missing coordinates unless user chose to skip them
@@ -3677,10 +4056,11 @@ def run_step3_cropping(
     ghost_dir = crops_root / "ghost"
     windows_dir = crops_root / "windows"
     grid_dir = crops_root / "pages_grid"
+    rect_dir = crops_root / "pages_rectified"
     roi_dir = crops_root / "roi"
     masks_dir = crops_root / "masks"
     doubts_dir = crops_root / "doubts"
-    for d in (clean_dir, ghost_dir, windows_dir, grid_dir, roi_dir, masks_dir, doubts_dir):
+    for d in (clean_dir, ghost_dir, windows_dir, grid_dir, rect_dir, roi_dir, masks_dir, doubts_dir):
         d.mkdir(parents=True, exist_ok=True)
 
     overrides_map = load_step3_overrides(out_dir)
@@ -3790,6 +4170,23 @@ def run_step3_cropping(
         }
         sorted_sys_ids = sorted(by_sys.keys())
 
+        # Per-system local deskew & dewarp (pure OpenCV, 0 API calls) BEFORE barline voting & strip cropping
+        sys_warp_meta: dict[int, dict[str, Any]] = {}
+        rectified_file_name = ""
+        grid_src_p = raw_p
+        if rectify_systems and sorted_sys_ids:
+            im_rgb, gray, by_sys, sys_warp_meta, page_rectified = _rectify_page_systems_for_step3(
+                im_rgb, gray, by_sys, sorted_sys_ids, ref_x0, ref_x1, med_sp,
+            )
+            if page_rectified:
+                bg_rgb = _estimate_local_paper_bg(im_rgb, med_sp)
+                bg_gray = cv2.cvtColor(bg_rgb, cv2.COLOR_RGB2GRAY)
+                ink = _compute_ink_mask(gray, bg_gray)
+                rect_p = rect_dir / f"page_{pno:03d}.png"
+                Image.fromarray(im_rgb).save(rect_p, format="PNG")
+                rectified_file_name = rect_p.name
+                grid_src_p = rect_p
+
         # Precompute system vertical envelopes AND pre-group units per system so inter-system neighbors
         # (e.g. bottom of System 1 vs top of System 2) are seamlessly aware of each other!
         sys_bounds: dict[int, tuple[float, float]] = {}
@@ -3815,9 +4212,17 @@ def run_step3_cropping(
             sys_sts = sorted(by_sys[sidx], key=lambda s: float(s["y0"]))
             sy_meta = sys_meta_by_idx.get(sidx) or {}
             exp_mc = sy_meta.get("measure_count")
-            s_ref_x0 = float(np.median([float(s.get("x0") or ref_x0) for s in sys_sts]))
-            s_ref_x1 = float(np.median([float(s.get("x1") or ref_x1) for s in sys_sts]))
-            s_sp = float(np.median([float(s.get("sp") or med_sp) for s in sys_sts]))
+            s_x0s = [float(s.get("x0") or ref_x0) for s in sys_sts]
+            s_x1s = [float(s.get("x1") or ref_x1) for s in sys_sts]
+            s_ref_x0 = float(min(s_x0s)) if s_x0s else float(ref_x0)
+            s_ref_x1 = float(max(s_x1s)) if s_x1s else float(ref_x1)
+            # Guard against a system whose staves were horizontally truncated mid-line while page ref_x1 extends further
+            if pos_s < len(sorted_sys_ids) - 1 and s_ref_x1 < float(ref_x1) - 6.0 * med_sp:
+                s_ref_x1 = float(ref_x1)
+            # On dual-size systems (e.g. small Violin/Cello cue staves sp~6.8px + Piano sp~12.2px),
+            # use the main-size staff spacing (upper cluster / p75) so header guards & min bar widths stay calibrated!
+            s_sps = sorted(float(s.get("sp") or med_sp) for s in sys_sts)
+            s_sp = float(np.percentile(s_sps, 75)) if len(s_sps) >= 3 else float(np.median(s_sps))
 
             grand_pairs: list[tuple[float, float]] = []
             for gu in (sys_units_map.get(sidx) or []):
@@ -3964,12 +4369,43 @@ def run_step3_cropping(
                 "barline_user_edited": barline_user_edited,
                 "barline_suspect": bool(sys_suspect_reasons),
                 "barline_suspect_reasons": sys_suspect_reasons,
+                "geometry_rectification": sys_warp_meta.get(sidx) or {"applied": False},
                 "time_signatures": sy_meta.get("time_signatures") or [],
                 "concert_key_fifths": sy_meta.get("concert_key_fifths") or [],
             })
 
+        # Page-level cross-system barline suspect verification: catches systems where >=50% of bars were
+        # double-merged (biasing that system's own median width), 1-2 bar unsplit systems, or truncated right edges!
+        page_non_hdr_ws: list[float] = []
+        page_r_xs: list[float] = []
+        for sy_p in page_systems_out:
+            mbs_p = sy_p.get("measure_boxes") or []
+            if len(mbs_p) >= 2:
+                page_r_xs.append(float(mbs_p[-1][1]))
+                for bi_p in range(1, len(mbs_p)):
+                    page_non_hdr_ws.append(float(mbs_p[bi_p][1] - mbs_p[bi_p][0]))
+            elif len(mbs_p) == 1:
+                page_r_xs.append(float(mbs_p[0][1]))
+        page_med_bar_w = float(np.median(page_non_hdr_ws)) if len(page_non_hdr_ws) >= 4 else None
+        page_ref_x1_grid = float(np.percentile(page_r_xs, 75)) if len(page_r_xs) >= 2 else float(ref_x1)
+        for sy_pos, sy_p in enumerate(page_systems_out):
+            if sy_p.get("barline_user_edited"):
+                continue
+            rs_pg = _assess_system_barline_suspect(
+                int(sy_p["system_idx"]),
+                sy_p.get("measure_boxes") or [],
+                float(sy_p.get("sp") or med_sp),
+                str(sy_p.get("warning") or ""),
+                user_edited=False,
+                page_med_bar_w=page_med_bar_w,
+                page_ref_x1=page_ref_x1_grid,
+                is_last_system_on_page=(sy_pos == len(page_systems_out) - 1),
+            )
+            sy_p["barline_suspect_reasons"] = rs_pg
+            sy_p["barline_suspect"] = bool(rs_pg)
+
         grid_jpg = grid_dir / f"page_{pno:03d}_grid.jpg"
-        _render_page_grid_overlay(raw_p, pno, page_systems_out, page_units_out, grid_jpg)
+        _render_page_grid_overlay(grid_src_p, pno, page_systems_out, page_units_out, grid_jpg)
 
         p_bl_reasons = [r for sy in page_systems_out for r in (sy.get("barline_suspect_reasons") or [])]
         page_rec = {
@@ -3980,6 +4416,7 @@ def run_step3_cropping(
             "global_m_start": page_m_start,
             "global_m_end": global_m_cursor - 1,
             "raw_file": raw_p.name,
+            "rectified_file": rectified_file_name,
             "grid_image": str(grid_jpg),
             "grid_file": grid_jpg.name,
             "barline_suspect": bool(p_bl_reasons),
@@ -4030,6 +4467,12 @@ def run_step3_cropping(
         ov_p = out_dir / "step3_overrides.json"
         _atomic_write_json(ov_p, final_overrides_map)
 
+    rectified_systems_total = sum(
+        1
+        for p_rec in pages_out
+        for sy_rec in (p_rec.get("systems") or [])
+        if (sy_rec.get("geometry_rectification") or {}).get("applied")
+    )
     layout_doc: dict[str, Any] = {
         "schema_version": "step3_v1",
         "layout_run_id": _uuid.uuid4().hex[:16],
@@ -4040,6 +4483,7 @@ def run_step3_cropping(
         "score_mode": score_mode,
         "uses_key_signatures": uses_ks,
         "band_extension": bool(enable_band_extension),
+        "contemporary_extension": bool(enable_contemporary_extension),
         "window_bars": window_bars,
         "window_overlap": window_overlap,
         "total_pages": len(pages_out),
@@ -4053,6 +4497,7 @@ def run_step3_cropping(
         "ai_resolved_count": 0,
         "user_edited_count": user_edited_count,
         "symmetry_fixed_count": sym_total,
+        "rectified_systems_count": rectified_systems_total,
         "skipped_missing_coords_warnings": [w for w in grid_warnings if "缺少像素坐标" in w],
         "grid_warnings": grid_warnings,
         "pages": pages_out,
@@ -4111,6 +4556,9 @@ def _assess_system_barline_suspect(
     warning: str,
     *,
     user_edited: bool = False,
+    page_med_bar_w: float | None = None,
+    page_ref_x1: float | None = None,
+    is_last_system_on_page: bool = False,
 ) -> list[str]:
     """Flag systems with likely false-positive or missed barlines for the Suspect Pages sub-view."""
     if user_edited:
@@ -4119,28 +4567,46 @@ def _assess_system_barline_suspect(
     if warning:
         reasons.append(f"S{sidx}: {warning}")
     n = len(measure_boxes)
-    if n >= 2:
+    if n >= 1:
         widths = [float(b[1] - b[0]) for b in measure_boxes]
-        # Exclude bar 0 (which includes clef + key-sig header) when computing typical measure width
-        ref_ws = widths[1:] if n >= 3 else [widths[1]]
-        med_w = float(np.median(ref_ws)) if ref_ws else float(np.median(widths))
-        if med_w > 1.0:
-            narrow_bars = [
-                i + 1 for i in range(1, n)
-                if widths[i] < med_w * 0.48 and widths[i] < max(70.0, sp * 8.5)
-            ]
-            if narrow_bars:
-                b_str = "、".join(f"第{b}小节" for b in narrow_bars[:3])
-                reasons.append(f"S{sidx} {b_str}异常偏窄（疑似多检小节线）")
-            if n >= 3:
+        if n == 1:
+            eff_w0 = max(0.0, widths[0] - 6.5 * sp)
+            if (
+                (page_med_bar_w and page_med_bar_w > 1.0 and eff_w0 > page_med_bar_w * 1.95)
+                or eff_w0 > max(520.0, 52.0 * sp)
+            ):
+                reasons.append(f"S{sidx} 第1小节异常偏宽（疑似漏检小节线）")
+        else:
+            # Exclude bar 0 (which includes clef + key-sig header) when computing typical measure width
+            ref_ws = widths[1:] if n >= 3 else [widths[1]]
+            med_w = float(np.median(ref_ws)) if ref_ws else float(np.median(widths))
+            eff_med_w = min(med_w, float(page_med_bar_w)) if (page_med_bar_w and page_med_bar_w > 1.0) else med_w
+            if eff_med_w > 1.0:
+                narrow_bars = [
+                    i + 1 for i in range(1, n)
+                    if widths[i] < eff_med_w * 0.48 and widths[i] < max(70.0, sp * 8.5)
+                ]
+                if narrow_bars:
+                    b_str = "、".join(f"第{b}小节" for b in narrow_bars[:3])
+                    reasons.append(f"S{sidx} {b_str}异常偏窄（疑似多检小节线）")
+                wide_thresh = 1.85 if (page_med_bar_w and page_med_bar_w > 1.0) else 1.95
                 wide_bars = []
                 for i in range(n):
                     eff_w = max(0.0, widths[i] - 6.5 * sp) if i == 0 else widths[i]
-                    if eff_w > med_w * 1.95:
+                    if (
+                        ((n >= 3 or (page_med_bar_w and page_med_bar_w > 1.0)) and eff_w > eff_med_w * wide_thresh)
+                        or (n == 2 and eff_w > max(480.0, 46.0 * sp))
+                    ):
                         wide_bars.append(i + 1)
                 if wide_bars:
                     b_str = "、".join(f"第{b}小节" for b in wide_bars[:3])
                     reasons.append(f"S{sidx} {b_str}异常偏宽（疑似漏检小节线）")
+        if (
+            page_ref_x1 is not None
+            and not is_last_system_on_page
+            and float(measure_boxes[-1][1]) < float(page_ref_x1) - max(120.0, 10.0 * sp)
+        ):
+            reasons.append(f"S{sidx} 右边界疑似截断（未覆盖至系统末尾）")
     return reasons
 
 
@@ -4264,8 +4730,7 @@ def apply_step3_barline_override(
         in_map = systems_xs if isinstance(systems_xs, dict) else {}
         page_gray_ai: np.ndarray | None = None
         if source == "ai":
-            raw_fname = str(target_page.get("raw_file") or f"page_{int(page_no):03d}.png")
-            raw_p = out_dir / "pages_raw" / raw_fname
+            raw_p = _resolve_step3_page_image_path(out_dir, target_page, int(page_no))
             if raw_p.is_file():
                 try:
                     page_gray_ai = np.asarray(Image.open(raw_p).convert("L"), dtype=np.uint8)
@@ -4374,10 +4839,7 @@ def apply_step3_barline_override(
     # Re-render grid preview JPGs for target page & shifted pages
     for p in pages_to_refresh_grid:
         pno_cur = int(p.get("page_no", 0))
-        raw_name = str(p.get("raw_file") or f"page_{pno_cur:03d}.png")
-        raw_p = out_dir / "pages_raw" / raw_name
-        if not raw_p.is_file():
-            raw_p = out_dir / "pages_raw" / f"page_{pno_cur:03d}.png"
+        raw_p = _resolve_step3_page_image_path(out_dir, p, pno_cur)
         if raw_p.is_file():
             grid_jpg = grid_dir / str(p.get("grid_file") or f"page_{pno_cur:03d}_grid.jpg")
             _render_page_grid_overlay(raw_p, pno_cur, p.get("systems") or [], p.get("units") or [], grid_jpg)
@@ -6407,8 +6869,7 @@ def triage_step3_doubts_with_llm(
         bl_tasks: list[tuple[int, Path, dict[str, Any]]] = []
         for p_bl in barline_suspect_pages:
             pno_bl = int(p_bl.get("page_no") or 0)
-            raw_name_bl = str(p_bl.get("raw_file") or f"page_{pno_bl:03d}.png")
-            raw_p_bl = out_dir / "pages_raw" / raw_name_bl
+            raw_p_bl = _resolve_step3_page_image_path(out_dir, p_bl, pno_bl)
             if raw_p_bl.is_file():
                 bl_tasks.append((pno_bl, raw_p_bl, p_bl))
         if bl_tasks:

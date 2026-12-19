@@ -78,7 +78,8 @@
     "cat_instrumentation": "Instrumentation page",
     "cat_blank": "Blank page",
     "cat_text": "Text-only page",
-    "cat_other": "Non-score page"
+    "cat_other": "Non-score page",
+    "contemporary_ext_on": "Contemporary Techniques: ON"
   },
   "phrases": {
     "NoteLens 乐谱识别工作台": "NoteLens Score Workbench",
@@ -840,7 +841,9 @@
     "查看当前识谱模式就绪状态": "Check current OMR mode status",
     "清除已选乐谱": "Clear selected score",
     "选择或拖放乐谱文件": "Select or drop score file",
-    "快捷页码范围": "Quick page presets"
+    "快捷页码范围": "Quick page presets",
+    "现代技法": "Contemporary Techniques",
+    "含微分音、羽毛符杠等当代记谱时开启": "Enable for microtones, feathered beams & extended notation"
   },
   "patterns": [
     [
