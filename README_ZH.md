@@ -9,11 +9,15 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.1.0](https://img.shields.io/badge/Release-v1.1.0_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.1.1](https://img.shields.io/badge/Release-v1.1.1_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![界面语言: 10种](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多语言支持)
 
 </div>
+
+> **v1.1.1 · 桌面 Agent 识谱更新**
+>
+> 旧任务可以用 `status --brief` 续跑。导出前请使用 `marks-review` 逐页核对原谱和已保存的记号。窗口缺失或存在缺窗占位休止符时，程序会阻止导出。升级后请重启 NoteLens 并使用新口令。详见[升级说明](docs/agent-review.md)。
 
 <p align="center">
   <img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="NoteLens 西贝柳斯第五交响曲 64 页整乐章原谱与 MusicXML 4.0 指挥总谱对照" width="100%" />
@@ -24,7 +28,7 @@
 面对高密度多声部管弦乐总谱、无伴奏小提琴复调、歪斜泛黄老扫描件，以及夹杂外语说明与鼓组的乐队总谱，传统识谱软件常把音符识乱，连音线、强弱与演奏法也会大量丢失。
 
 NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模型**：
-- **完整保留所有音乐信息**：除了音高与节奏，连音线、强弱记号、演奏法、歌词与音乐术语都会一并还原。
+- **核对音乐记号**　对照原谱检查连线、力度、发夹、演奏法、歌词和表情文字。
 - **多语种术语自动标准化**：自动将原谱中的意 / 德 / 法 / 英 / 俄五语表情与演奏标记转为 MuseScore、Sibelius、Dorico、Cubase 等软件通用的标准音乐术语。
 - **全流程精确校验与多格式导出**：本地程序负责逐行定轨、移调参数识别、沿小节线切出 3 倍清晰切片，并在输出前校验拍值守恒与 MusicXML 4.0 DTD 规范；工作台支持一键导出标准 **MusicXML 4.0 总谱**、**MIDI（`.mid`）**、分谱包与 `.wav` 音频。
 
@@ -128,7 +132,7 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 
 ### Windows 免安装便携版（推荐，下载即用）
 
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.1.0-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.1.1-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
 
 便携包已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重、`BACHI` 神经和声权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
 

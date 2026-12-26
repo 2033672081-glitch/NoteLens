@@ -3,6 +3,10 @@ name: omr-step4-high
 description: Execute Step 4 ('high' preset, dual-image 5-Layer OMR) and Step 5 full-score MusicXML synthesis on a locally prepared sheet-music run using any desktop Agent's native vision, file, and shell tools — zero external API key or MCP setup required.
 ---
 
+## Resume and final review (applies to every profile)
+Use the interpreter and paths from the generated command (on macOS/Linux use the active environment and colon-separated PYTHONPATH). All parallel counts are optional. Use serial execution at any size if needed. A prepared run resumes with status --brief, without re-preparing. Prioritize first_required_retry, then first_pending. Correct local warnings and continue until all windows are present.
+Before compile, after all saves and patches, run marks-review --run-dir "<run_dir>". Verify the page and its windows visually against saved_marks, including all printed musical words, technique and articulation, dynamics, wedges, slurs, and suspicious rests. Correct omissions via save, then refresh marks-review. Confirm each visually checked page with --confirm PAGE --token TOKEN --evidence "concrete positions and findings". A changed page must be checked again. Never auto-confirm. Compile only once ready_to_compile is true and remaining checks are complete. Report residual warnings as draft issues.
+
 # OMR Step 4 (`high` Preset) — Strict Zero-Improvisation Protocol
 
 Use this skill when the user has finished Steps 1–3 in the local NoteLens workbench (`http://127.0.0.1:8000`) and wants you to transcribe the score into MusicXML 4.0 at `high` precision.
@@ -11,26 +15,26 @@ Use this skill when the user has finished Steps 1–3 in the local NoteLens work
 
 **ALLOWED actions (the ONLY 5 things you may do):**
 1. Read this `SKILL.md` and `<PROJECT_ROOT>\app\step4_omr\prompts\step4_read_skill.md`.
-2. Run `agent_step4_cli prepare` and read `manifest.json`.
+2. For a fresh run only, run `agent_step4_cli prepare` and read `manifest.json`.
 3. For each pending window, read ONLY `prompt_path`, `zoom_clean_path`, and `anchored_path`.
-4. Write compact single-line JSON to a unique temp file and run `agent_step4_cli save` (re-check and re-save ONLY if `needs_fix == true` or `octave_shift_check` flags a polarity error).
-5. Run `agent_step4_cli status` (confirm `pending_windows == 0`), run `agent_step4_cli compile` (even if 1–2 windows still carry a minor beat warning after 2 retries, proceed to compile), and report the result.
+4. Write compact single-line JSON to a unique temp file and run `agent_step4_cli save` (also re-check and re-save if `needs_fix == true` or `octave_shift_check` flags a polarity error).
+5. Finish `marks-review` as described above and run `agent_step4_cli status` (confirm `pending_windows == 0`), run `agent_step4_cli compile` (even if reviewed windows still carry a minor beat warning after 2 retries, proceed to compile), and report the result.
 
 **ABSOLUTELY FORBIDDEN (do NONE of these):**
 1. **BLIND-CLIENT / NO-VISION EARLY STOP**: On the very first image you view, check whether your image viewer tool returns actual visible pixels. If it returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image content — or your active model lacks native vision — **STOP IMMEDIATELY**; NEVER guess notes from filenames or musical memory, and tell the user this desktop client cannot view score images.
 2. **NEVER call `WebSearch`, `WebFetch`, or any browser/internet tool** to look up scores, titles, or editions — 100% of notes must come strictly from the local engraved images.
 3. **NEVER write Python/PIL image-cropping scripts**, custom validation scripts, or benchmark scripts — `zoom_clean_path` & `anchored_path` are already zoomed, and `save` + `compile` already run complete verification.
 4. **NEVER edit or read `.py` source files** under `<PROJECT_ROOT>`, and **NEVER run `ls`/`grep`** to explore folders — every exact path is already inside `manifest.json` (leftover files from other profiles in `agent_windows/` are ignored automatically by `compile`).
-5. **Parallel subagent rule (matches Handoff Prompt — Short-Batch Relay)**:
+5. **Optional parallel subagent rule (matches Handoff Prompt — Short-Batch Relay)**:
    - If `pending_windows <= 3`: process every window directly in sequence.
    - If `4–8`: spawn **2–3 parallel subagents** (disjoint units/pages) if your environment supports parallel subagents (otherwise run sequentially).
-   - If `9–20`: spawn **3–5 parallel subagents** (`<= 6` windows each).
-   - If `> 20`: keep **4–6 concurrent parallel subagents** running in **short relay batches of 8–10 windows per subagent** (NEVER assign `> 12` windows to one subagent — accumulating 40–100+ high-res images in one subagent context makes later turns 4–5× slower; when a wave finishes, immediately launch the next disjoint 8–10 window wave until `pending_windows == 0`).
+   - If `9–20` and concurrency is available: spawn **3–5 parallel subagents** (`<= 6` windows each).
+   - If `> 20` and concurrency is available: keep **4–6 concurrent parallel subagents** running in **short relay batches of 8–10 windows per subagent** (NEVER assign `> 12` windows to one subagent — accumulating 40–100+ high-res images in one subagent context makes later turns 4–5× slower; when a wave finishes, immediately launch the next disjoint 8–10 window wave until `pending_windows == 0`).
    - **NEVER spawn a "review/verify-only" subagent.**
 
 ## Environment Setup
 
-Always run Python commands with the project's portable runtime (from the project root `<PROJECT_ROOT>` specified in the user's handoff prompt):
+On Windows, run Python commands with the project's portable runtime (from the project root `<PROJECT_ROOT>` specified in the user's handoff prompt):
 - Python executable: `<PROJECT_ROOT>\runtime\python\python.exe`
 - Environment variables:
   - `PYTHONUTF8=1`
@@ -69,7 +73,7 @@ Run:
 ```powershell
 python -X utf8 -m app.agent_step4_cli status --run-dir "<RUN_DIR>"
 ```
-Confirm `pending_windows == 0` (even if 1–2 windows still carry a residual beat warning after 2 retries, proceed directly to `compile` — the compiler auto-balances residual beats).
+Confirm `pending_windows == 0` (even if reviewed windows still carry a residual beat warning after 2 retries, proceed directly to `compile` — the compiler auto-balances residual beats).
 
 ### Stage 4 — Compile, Step 5 Full-Score Synthesis & Integrity Audit
 Run:

@@ -9,13 +9,15 @@ execute the exact Step 4 'high'-preset workflow without any external API key or 
   2. status  : Report completed vs pending windows by page (supports multi-session resume).
   3. save    : Validate one window's transcribed JSON (immediate beat-conservation check)
                and atomically save to `step4_omr/agent_windows/<unit>__<win>.json`.
-  4. compile : Stitch all saved windows, run Step 4c verification + MusicXML compilation +
+  4. marks-review : Compare saved expression, text and articulations with the page images.
+  5. compile : Stitch all saved windows, run Step 4c verification + MusicXML compilation +
                Step 5 full-score/part synthesis + post-compile integrity audit.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import math
 import re
 import sys
@@ -53,7 +55,6 @@ from app.step4_omr.pipeline import compile_preview_musicxml
 from app.step4_omr.schema import atomic_write_json, parse_tremolo
 from app.step4_omr.verifier import verify_measure
 from app.step4_omr.vlm_reader import (
-    _build_local_copista_measures,
     _build_window_prompt,
     _initial_entry_state,
     _measure_beat_error,
@@ -3155,6 +3156,12 @@ def cmd_prepare(
                     m_density=m_density,
                 )
             pt_file = task_dir / (_win_fname(j.unit_key, wf).replace(".json", ".prompt.txt"))
+            prompt_txt += (
+                "\nFINAL VISUAL PASS before save: read above and below EACH staff, including the edges. "
+                "Keep short printed musical text verbatim (words), technique, tempo, tenuto, staccato, "
+                "accents, dynamics, hairpins and slur endpoints. A wedge opening to the right is crescendo. "
+                "Review rests against the image. Do not invent markings or copy neighbouring ones.\n"
+            )
             pt_file.write_text(prompt_txt, encoding="utf-8")
             out_p = win_out_dir / _win_fname(j.unit_key, wf)
             gms_w = [int(mw["global_m"]) for mw in (wm.get("measures_in_window") or [])]
@@ -4094,7 +4101,13 @@ def cmd_review_sheet(run_dir: Path, *, max_tiles: int = 2) -> dict[str, Any]:
     }
 
 
+def _delivery(run_dir, **opts):
+    from app.step4_omr.agent_delivery import inspect_run
+    return inspect_run(run_dir, _win_fname, **opts)
+
+
 def cmd_status(run_dir: Path) -> dict[str, Any]:
+    from app.step4_omr.agent_delivery import _load
     mp = _tasks_dir(run_dir) / "manifest.json"
     if not mp.is_file():
         raise FileNotFoundError(f"尚未运行 prepare，找不到 {mp}")
@@ -4106,24 +4119,23 @@ def cmd_status(run_dir: Path) -> dict[str, Any]:
     for w in windows:
         b = by_page.setdefault(w["page_no"], {"total": 0, "done": 0, "pending": 0, "pending_windows": []})
         b["total"] += 1
-        out_p = Path(w["out_path"])
-        if out_p.is_file():
+        out_p = _windows_dir(run_dir) / _win_fname(w["unit_key"], w["window_file"])
+        saved_doc = _load(out_p)
+        if (saved_doc.get("measures") and saved_doc.get("unit_key") == w["unit_key"]
+                and saved_doc.get("window_file") == w["window_file"]
+                and saved_doc.get("run_dir_name") in (None, "", run_dir.name)):
             b["done"] += 1
             done_cnt += 1
-            try:
-                saved_doc = json.loads(out_p.read_text(encoding="utf-8"))
-                if saved_doc.get("save_needs_fix"):
-                    windows_needing_fix.append({
-                        "unit_key": w["unit_key"],
-                        "window_file": w["window_file"],
-                        "summary": saved_doc.get("save_issue_summary") or {},
-                    })
-            except Exception:
-                pass
+            if saved_doc.get("save_needs_fix"):
+                windows_needing_fix.append({
+                    "unit_key": w["unit_key"],
+                    "window_file": w["window_file"],
+                    "summary": saved_doc.get("save_issue_summary") or {},
+                })
         else:
             b["pending"] += 1
             b["pending_windows"].append(f"{w['unit_key']}::{w['window_file']}")
-    return {
+    result = {
         "ok": True,
         "run_id": run_dir.name,
         "run_dir": str(run_dir),
@@ -4146,6 +4158,11 @@ def cmd_status(run_dir: Path) -> dict[str, Any]:
             for p in sorted(by_page)
         ],
     }
+    if doc.get("run_id"):
+        result.update(_delivery(run_dir))
+        if not result["ok"]:
+            result["ready_to_compile"] = False
+    return result
 
 
 def _extract_octave_shift_event(d: dict[str, Any]) -> tuple[str, int, int | None] | None:
@@ -5035,8 +5052,8 @@ def cmd_save(
                 "but JSON has no tremolo_type='start'/'stop' pair; verify on Image 1."
             )
 
-        # Precision-only universal mark-omission & note-count-drop detector (zero latency/token cost on standard runs)
-        if is_precision_profile:
+        # Flag possible omissions in every visual profile. Never insert a mark without checking the image.
+        if active_profile in ("standard", "precision", "workbuddy"):
             d4a = density_by_gm.get(gm) or {}
             if d4a:
                 written_clefs = sum(1 for ac in (mc.get("attributes_changes") or []) if isinstance(ac, dict) and ac.get("clef")) + sum(
@@ -5209,7 +5226,7 @@ def cmd_save(
                         "category": "dynamics_wedges_expr",
                         "message": f"M{gm}: Step 4a detected {int(d4a['det_expr_count'])} expression/dynamic/wedge mark(s) but none written; verify on Image 1.",
                     })
-                if int(d4a.get("det_artic_count") or 0) >= 2 and written_artics == 0:
+                if int(d4a.get("det_artic_count") or 0) >= 1 and written_artics == 0:
                     mark_omission_alerts.append({
                         "global_m": gm,
                         "category": "articulations",
@@ -6353,6 +6370,7 @@ def cmd_save(
         "elapsed_sec": 0.0,
         "save_attempt": save_attempt,
         "save_needs_fix": needs_fix_flag,
+        "mark_omission_alerts": mark_omission_alerts[:12],
         "save_issue_summary": issue_summary,
         "unclosed_octave_shifts": unclosed_octave_shifts,
         "review_rescue_granted": prev_rescue_granted,
@@ -6388,7 +6406,6 @@ def cmd_save(
     if tremolo_checks:
         resp_out["tremolo_check"] = tremolo_checks[:8]
     if is_precision_profile:
-        resp_out["mark_omission_alerts"] = mark_omission_alerts[:12]
         resp_out["echo_summary"] = [_format_measure_echo(mc) for mc in out_ms]
     if active_profile == "workbuddy":
         _omit_retry_cats = {
@@ -6680,6 +6697,15 @@ def cmd_save(
                             + str(resp_out.get("next_action") or "")
                         ).strip()
                         break
+    if mark_omission_alerts or is_precision_profile:
+        resp_out["mark_omission_alerts"] = mark_omission_alerts[:12]
+    if "next_action" not in resp_out:
+        if needs_fix_flag and save_attempt == 1:
+            resp_out["next_action"] = "Inspect flagged measures and retry this window now."
+        elif missing_measures:
+            resp_out["next_action"] = "Repair missing measures before export. Continue other windows independently."
+        else:
+            resp_out["next_action"] = "Check any mark alerts visually, then continue with status --brief."
     return resp_out
 
 
@@ -6920,6 +6946,19 @@ def cmd_compile(
             ),
         }
 
+    # An incomplete Agent run must never fall through to local recognition or whole-bar rests.
+    delivery = _delivery(run_dir, snapshot=sub_wins, jobs=jobs)
+    if not delivery["ok"]:
+        return delivery
+
+    expected_keys = {r["unit_key"] + "::" + r["window_file"]
+                     for r in json.loads((_tasks_dir(run_dir)/"manifest.json").read_bytes())["windows"]}
+    sub_wins = {k: v for k, v in sub_wins.items() if k in expected_keys}
+    from app.step4_omr.agent_delivery import verify_layout
+    layout_error = verify_layout(run_dir, jobs, u_map, sub_wins, _classify_unit)
+    if layout_error:
+        return layout_error
+
     # Guard against skipping a required 2nd spanner-apply retry when spanner-apply explicitly returned needs_spanner_retry=true
     _sa_state_chk = _tasks_dir(run_dir) / "spanner_apply_state.json"
     if _sa_state_chk.is_file() and not allow_unfixed:
@@ -6960,6 +6999,10 @@ def cmd_compile(
                 u_wcs.append(sub_wins[k])
         if u_wcs:
             ms = stitch_unit_measures(j, u_wcs)
+            missing_bars = [m["global_m"] for m in ms if m.get("vlm_notes") == "MISSING_FROM_VLM_FALLBACK_REST"]
+            if missing_bars:
+                return {"ok": False, "blocked_by_missing_measures": True, "unit_key": j.unit_key,
+                        "measures": missing_bars, "message": "No export. Missing bar(s) after stitching."}
             for wc in u_wcs:
                 wf = str(wc.get("window_file") or "")
                 en_st = wc.get("entry_state") if isinstance(wc.get("entry_state"), dict) else {}
@@ -6982,11 +7025,8 @@ def cmd_compile(
             u_model = "skip-all-rest"
             u_trust = "vlm_first"
         else:
-            _seed_ts = next((str(t.get("value") or "") for t in (j.time_signatures_prior or []) if t.get("value")), None)
-            ms = _build_local_copista_measures(j, u4a, _seed_ts)
-            from_local += 1
-            u_model = "local-copista-fallback"
-            u_trust = "balanced"
+            return {"ok": False, "blocked_by_missing_unit": True, "unit_key": j.unit_key,
+                    "message": "No export. No saved transcription for this non-rest unit."}
         stitched_units.append({
             "unit_key": j.unit_key,
             "page_no": j.page_no,
@@ -7078,7 +7118,19 @@ def cmd_compile(
         "unfixed_windows_warning": unfixed_windows,
         "total_elapsed_sec": elapsed,
     }
-    atomic_write_json(out_dir / "step4_metrics.json", metrics)
+    from app.step4_omr.agent_delivery import audit_export
+    metrics["delivery"] = delivery
+    metrics["mark_audit"] = audit_export(stitched_units, fs_path) if fs_path.is_file() else {}
+    metrics["ok"] = fs_path.is_file()
+    metrics["requires_review"] = bool(
+        not metrics["ok"] or unfixed_windows or metrics["mark_audit"].get("absent_in_export")
+        or step5_summary["full_score"].get("status") != "OK")
+    if not metrics["ok"] or metrics["mark_audit"].get("absent_in_export"):
+        metrics["ok"] = False
+        metrics["message"] = "Draft only. Missing MusicXML file or lost notation category. Inspect mark_audit."
+        metrics["web_ui_sync"] = {"synced": False}
+        atomic_write_json(out_dir / "step4_metrics.json", metrics)
+        return metrics
 
     # Auto-sync compiled Step 5 MusicXML into ANY running web UI / desktop .exe window (any port!)
     import uuid as _uuid
@@ -7150,6 +7202,34 @@ def cmd_compile(
     return metrics
 
 
+def _execution_rules(py_cmd: str, run_dir=None) -> str:
+    rd = str(run_dir) if run_dir is not None else "<run_dir>"
+    cli = f'"{py_cmd}" -X utf8 -m app.agent_step4_cli'
+    return (
+        "You are the desktop vision Agent. Process the local images yourself. "
+        "All parallel counts below are OPTIONAL upper bounds. When unavailable or limited, "
+        "use fewer workers or run serially for ANY number of windows. Never wait for another Agent.\n"
+        "Resume the specified run with its existing profile and pages when a manifest already exists. "
+        "Do not repeat preparation. For a fresh task prepare once. "
+        f'After each batch and on resume run `{cli} status --brief --run-dir "{rd}"`. '
+        "Take first_required_retry, then first_pending. Review the original for each window, "
+        "including all printed expression and tempo text, tenuto/staccato/accent, technique, dynamics, "
+        "wedges and slurs. Missing or unclear marks require visual checking, never invented notation. "
+        "Save immediately. A residual warning after review is not a reason to abandon other windows. "
+        "No early compilation or placeholder rests. Report actual remaining counts if interrupted.\n"
+        "MANDATORY final step inside the existing workflow, after all saves and any spanner patches, before compile: "
+        f'`{cli} marks-review --run-dir "{rd}"`. '
+        "Compare the indicated original page and every window to saved_marks. Check rests, text above AND below, "
+        "articulations, dynamics, wedge direction, ties and phrase ends. If a mark was missed, correct the saved "
+        "window with save, preserving notes, then fetch a fresh review_token. "
+        "Only after looking at the images repeat marks-review with --confirm PAGE --token TOKEN "
+        '--evidence "specific visible markings and positions, corrections or verified absence". '
+        "Continue with the next returned page until ready_to_compile is true. Never automate confirmations. "
+        "Follow all remaining checks, then compile. If blocked, use the returned action and retry. "
+        "Treat requires_review or WARN as a draft and report actual issues.\n"
+    )
+
+
 def build_agent_handoff_prompt(
     run_dir: Path | None = None,
     *,
@@ -7207,12 +7287,12 @@ def build_agent_handoff_prompt(
         skill_path = PROJECT_ROOT / "agent_skill" / "notelens-workbuddy" / "SKILL.md"
         read_skill_path = PROJECT_ROOT / "app" / "step4_omr" / "prompts" / "step4_read_skill_precision.md"
         rd_str = str(run_dir) if run_dir is not None else "<RUN_DIR>"
-        return (
+        return _execution_rules(py_cmd, run_dir) + (
             f"请严格按 NoteLens 弱模型高精度微距协议（WorkBuddy / Qoder / 千问 / DeepSeek / 混元通用）完成 {target_desc} 的第 4 步识谱与第 5 步总谱编译。\n"
             f"**只机械执行下方 5 步，禁止任何自由发挥、禁止写自定义脚本、{web_rule_zh}、禁止读项目 `.py` 源码：**\n\n"
             f"【运行环境】\n"
             f"- 项目根目录：`{PROJECT_ROOT}`\n"
-            f"- 便携 Python：`\"{py_cmd}\"`（环境变量 `PYTHONUTF8=1`、`PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`）\n"
+            f"- 便携 Python：`\"{py_cmd}\"`（环境变量 `PYTHONUTF8=1`、`PYTHONPATH={PROJECT_ROOT}{os.pathsep}{_COPISTERIA_SRC}`）\n"
             f"- 技能与字段速查卡：`{skill_path}` 与 `{read_skill_path}`\n\n"
             f"【硬性防循环红线】\n"
             f"1. **阶段 0 看图验真**：先看 `manifest.json` 里的 `vision_probe_window.view_image_path`，报出橙色小节号和前 3 个 `#序号:音高` 红标；若看图工具未返回真实像素立刻停机告知用户。\n"
@@ -7222,18 +7302,18 @@ def build_agent_handoff_prompt(
             f"1. **读字段卡并准备微距任务包**：读 1 遍 `{skill_path}` 与 `{read_skill_path}`，然后运行：\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli prepare --profile workbuddy{rd_flag}{pg_flag}`\n'
             f"   读取生成的 `manifest.json`，用 `vision_probe_window.view_image_path` 完成阶段 0 验真。\n"
-            f"2. **跨声部拍号对照锁表（每页仅运行 1 次 `set-meters`）**：结合 `manifest.json` 里的 `meter_candidates` 与 `meter_strips` 纵向对照图确认每小节拍号（青色 `high` 采纳多数票并看图核实无矛盾、灰色 `carry` 沿用前一小节、橙色 `visual_check` 以图像实读为准、紫色 `cadenza?` 核对原图若确为无小节线自由华彩则锁为 `\"unmeasured\"`），写入 `{rd_str}\\step4_omr\\agent_tasks\\_tmp_meters.json` 并运行 1 次：\n"
-            f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli set-meters{rd_flag} "{rd_str}\\step4_omr\\agent_tasks\\_tmp_meters.json"`\n'
+            f"2. **跨声部拍号对照锁表（每页仅运行 1 次 `set-meters`）**：结合 `manifest.json` 里的 `meter_candidates` 与 `meter_strips` 纵向对照图确认每小节拍号（青色 `high` 采纳多数票并看图核实无矛盾、灰色 `carry` 沿用前一小节、橙色 `visual_check` 以图像实读为准、紫色 `cadenza?` 核对原图若确为无小节线自由华彩则锁为 `\"unmeasured\"`），写入 `{rd_str}/step4_omr/agent_tasks\\_tmp_meters.json` 并运行 1 次：\n"
+            f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli set-meters{rd_flag} "{rd_str}/step4_omr/agent_tasks\\_tmp_meters.json"`\n'
             f"   进入第 3 步后严禁中途再跑 `set-meters` 改拍号。\n"
             f"3. **逐窗串行精读与保存（每次只处理 1 个未完成窗口）**：读该窗 `prompt_path`（含顶部锁定拍号、分声部 `↑/↓` 与 `~tie` 底稿、高密小节可编辑 JSON 骨架、单声部连音算术参考与漏标雷达）→ 看 `view_image_path` 与全部 `macro_views`（已避开符杠按拍切分的高清放大图）→ 在底稿骨架上原地修正错音/重降 `bb`(`flat-flat`)/重升 `×`(`double-sharp`)/连音 `tuplet`/小倚音 `grace:true`/共用符头反向符干低音声部，补全 `slurs`/`ties`/力度/颤音 `trill-mark`/延长号 `fermata`/法语词，跨谱表符杠归入同一 `voice` 用 `staff:1/2` 区分（**`8va`/`8vb` 八度移位虚线统一留到第 4 步 `spanner-apply` 对照 R2 标尺写入，单窗阶段勿盲猜端点或把 `2 Ped.` 错写成 `15mb`**）→ 把**单行紧凑 JSON** 覆写到 `_tmp_win.json` 并运行：\n"
-            f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} --agent workbuddy-weak <unit_key> <window_file> "{rd_str}\\step4_omr\\agent_tasks\\_tmp_win.json"`\n'
+            f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} --agent workbuddy-weak <unit_key> <window_file> "{rd_str}/step4_omr/agent_tasks\\_tmp_win.json"`\n'
             f"   若 `stop_retrying` 为 `false`（尤其遇到 `HARD_FIX` 漏音/重降打回），必须打开返回的 `macro_views_for_fix` 微距图把漏删的底稿真音与记号补齐后重存；看到 `stop_retrying: true` 立刻下一窗。\n"
             f"4. **残余告警扫尾 + 打包补扫跨小节演奏法与八度线（常规 1 轮，遇 `needs_spanner_retry: true` 必须补跑第 2 轮）**：\n"
             f'   - 运行 `"{py_cmd}" -X utf8 -m app.agent_step4_cli review-sheet{rd_flag}`；若 `flagged_count > 0` 看拼图及附带 C 档图集中补修 1 次并重存（已开放 1 次定向补救额度）。\n'
             f'   - 运行 `"{py_cmd}" -X utf8 -m app.agent_step4_cli spanner-prepare{rd_flag}{pg_flag}`，读取 `spanner_manifest.json`，依次看打包好的 R2 `plates[]`（顶部 `RH#`/底部 `LH#` 0 起始标尺）、`corridor_d_sheets[]` 与 `micro_zoom_sheets[]`，把渐强 `<`(crescendo)/渐弱 `>`(diminuendo) 发夹线、全部 `8va`/`8vb`（按 `octave_checklist` 与 R2 标尺精确对齐）、跨小节大圆滑线/延音线、纯文字演奏法(`pizz.`/`arco`/速度表情词)、踏板/颤音/保持音/微距变音修正写成紧凑补丁 `_tmp_spanner_patch.json`（不改已有音高与拍数），运行：\n'
-            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli spanner-apply{rd_flag} "{rd_str}\\step4_omr\\agent_tasks\\_tmp_spanner_patch.json"`\n'
+            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli spanner-apply{rd_flag} "{rd_str}/step4_omr/agent_tasks/_tmp_spanner_patch.json"`\n'
             f"     若返回 `needs_spanner_retry: true`，**必须**按返回的 `octave_endpoint_mismatches`/`unverified_*`/`dense_bars_missing_slurs` 补看对应图并补跑第 2 轮 `spanner-apply`（上限 2 轮，不得跳过，否则 `compile` 会拦截）。\n"
-            f"5. **核对并编译导出**：运行 `status{rd_flag}` 确认 `pending_windows == 0`，随后运行：\n"
+            f"5. **核对并编译导出**：运行 `status{rd_flag}` 确认 `pending_windows == 0`，完成 marks-review 后运行：\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile{rd_flag} --agent workbuddy-weak{pg_flag}`\n'
             f"   汇报锁定拍号表、总窗口数、节拍匹配率、DTD 校验与导出 `.musicxml` 路径（已自动同步到 http://127.0.0.1:8000 第 5 步看谱试听）。{reply_lang_line}"
         )
@@ -7241,7 +7321,7 @@ def build_agent_handoff_prompt(
     if prof == "precision":
         skill_path = PROJECT_ROOT / "agent_skill" / "omr-step4-precision" / "SKILL.md"
         read_skill_path = PROJECT_ROOT / "app" / "step4_omr" / "prompts" / "step4_read_skill_precision.md"
-        return (
+        return _execution_rules(py_cmd, run_dir) + (
             f"Execute Step 4 High-Precision OMR (Weak-Model Precision Profile) and Step 5 MusicXML synthesis for {target_desc}. "
             f"**Follow ONLY the exact 4 steps below mechanically — ZERO improvisation or extra actions:**\n\n"
             f"[STRICTLY FORBIDDEN — DO NONE OF THESE]\n"
@@ -7249,10 +7329,10 @@ def build_agent_handoff_prompt(
             f"{web_rule_en}\n"
             f"- NEVER write Python/PIL image-cropping scripts, custom validators, or benchmark scripts (this profile already slices dense bars into crisp 1-2 bar zoomed images, and `save`/`compile` run all checks).\n"
             f"- NEVER edit or read any `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories (every exact file path is inside `manifest.json`; leftover files in `agent_windows/` from other profiles are ignored automatically by `compile`).\n"
-            f"- Parallel subagent rule: if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each) if supported (otherwise run sequentially); if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**\n\n"
+            f"- Parallel subagent rule: if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each) if supported (otherwise run sequentially); if `> 12`, optionally spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**\n\n"
             f"[ONLY ALLOWED 4 STEPS]\n"
             f"1. **Read the concise cheat-sheet ONLY**: Read `{skill_path}` and `{read_skill_path}` (includes 4 single-line JSON templates; do NOT read the long standard spec).\n"
-            f"2. **Prepare zoomed window manifest**: From `{PROJECT_ROOT}`, set `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`, and run:\n"
+            f"2. **Prepare zoomed window manifest**: From `{PROJECT_ROOT}`, set `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT}{os.pathsep}{_COPISTERIA_SRC}`, and run:\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli prepare --profile precision{rd_flag}{pg_flag}`\n'
             f"   Read the generated `manifest.json` directly.\n"
             f"3. **Strict 1-window-at-a-time pipeline (view 1 window -> immediately `save` it; NEVER batch-open all images upfront and NEVER abort mid-run)**:\n"
@@ -7261,14 +7341,14 @@ def build_agent_handoff_prompt(
             f"   - Write **compact single-line JSON** (no indentation/newlines) to a unique temp file and run:\n"
             f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} <unit_key> <window_file> <tmp_json_path>`\n'
             f"   - Inspect `needs_fix`, `octave_shift_check`, `meter_change_check`, `mark_omission_alerts`, and `echo_summary`: if any error or genuine omission is flagged, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER ignore `needs_fix: true` on try 1 or `compile` will block). If a minor beat warning remains after retrying, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
-            f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then immediately run (even if 1-2 windows still carry a minor residual beat warning, `compile` auto-balances beats):\n"
+            f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then finish the required marks-review and run (after required visual review, `compile` auto-balances beats):\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile{rd_flag}{pg_flag}`\n'
             f"   Report beat exact rate, DTD violations, `integrity_audit`, any residual bar warnings, and exported file paths (auto-synced to http://127.0.0.1:8000 Tab 5).{reply_lang_line}"
         )
 
     skill_path = PROJECT_ROOT / "agent_skill" / "omr-step4-high" / "SKILL.md"
     read_skill_path = PROJECT_ROOT / "app" / "step4_omr" / "prompts" / "step4_read_skill.md"
-    return (
+    return _execution_rules(py_cmd, run_dir) + (
         f"Execute Step 4 High-Preset 5-Layer OMR and Step 5 MusicXML synthesis for {target_desc}. "
         f"**Follow ONLY the exact 4 steps below — ZERO improvisation or extra actions:**\n\n"
         f"[STRICTLY FORBIDDEN — DO NONE OF THESE]\n"
@@ -7276,10 +7356,10 @@ def build_agent_handoff_prompt(
         f"{web_rule_en}\n"
         f"- NEVER write Python/PIL image-cropping scripts, custom validators, or benchmark scripts (`zoom_clean_path` is already zoomed, and `save`/`compile` run complete verification).\n"
         f"- NEVER edit or read any `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories (every exact file path is inside `manifest.json`).\n"
-        f"- Parallel subagent rule (Strong Model, Short-Batch Relay): if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); if `9-20`, spawn **3-5 parallel subagents** (`<= 6` windows each); if `> 20`, keep **4-6 concurrent parallel subagents** running in **short relay batches of 8-10 windows per subagent** (NEVER assign `> 12` windows to one subagent — accumulating 40-100+ high-res images in a single subagent context slows later turns 4-5x; when a wave finishes, immediately launch the next disjoint 8-10 window wave until `pending_windows == 0`). **NEVER spawn a review-only subagent.**\n\n"
+        f"- Parallel subagent rule (Strong Model, Short-Batch Relay): if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); if `9-20`, optionally spawn **3-5 parallel subagents** (`<= 6` windows each); if `> 20`, optionally keep **4-6 concurrent parallel subagents** running in **short relay batches of 8-10 windows per subagent** (NEVER assign `> 12` windows to one subagent — accumulating 40-100+ high-res images in a single subagent context slows later turns 4-5x; when a wave finishes, immediately launch the next disjoint 8-10 window wave until `pending_windows == 0`). **NEVER spawn a review-only subagent.**\n\n"
         f"[ONLY ALLOWED 4 STEPS]\n"
         f"1. **Read the spec**: Read `{skill_path}` and `{read_skill_path}` in full.\n"
-        f"2. **Prepare window manifest**: From `{PROJECT_ROOT}`, set `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`, and run:\n"
+        f"2. **Prepare window manifest**: From `{PROJECT_ROOT}`, set `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT}{os.pathsep}{_COPISTERIA_SRC}`, and run:\n"
         f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli prepare{rd_flag}{pg_flag}`\n'
         f"   Read the generated `manifest.json` directly.\n"
         f"3. **Strict 1-window-at-a-time pipeline (view 1 window -> immediately `save` it; NEVER batch-open all images upfront and NEVER abort mid-run)**:\n"
@@ -7288,7 +7368,7 @@ def build_agent_handoff_prompt(
         f"   - Write **compact single-line JSON** (no indentation/newlines) to a unique temp file and run:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} <unit_key> <window_file> <tmp_json_path>`\n'
         f"   - Inspect `needs_fix` (and `octave_shift_check` / `meter_change_check` if present): if `true`, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER skip retrying a `needs_fix: true` window or `compile` will block). If a minor beat warning remains after retrying, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
-        f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then immediately run (even if 1-2 windows still carry a minor residual beat warning, `compile` auto-balances beats):\n"
+        f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then finish the required marks-review and run (after required visual review, `compile` auto-balances beats):\n"
         f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile{rd_flag}{pg_flag}`\n'
         f"   Report beat exact rate, DTD violations, `integrity_audit`, any residual bar warnings, and exported file paths (auto-synced to http://127.0.0.1:8000 Tab 5).{reply_lang_line}"
     )
@@ -8405,12 +8485,12 @@ def build_agent_full_pipeline_prompt(
             if enable_contemporary
             else "禁止联网搜谱"
         )
-        return (
+        return _execution_rules(py_cmd) + (
             f"请严格按 **NoteLens 零外部 API 全流程（第 1→5 步 · 国产/弱模型高精度微距模式，适配 WorkBuddy / Qoder / 千问 / DeepSeek / 混元 / Trae / Cursor）** 转录乐谱。\n"
             f"**只机械执行下方 5 步，禁止任何自由发挥、禁止向用户要 API Key、{wb_web_rule}、禁止写自定义 Python/PIL 脚本、禁止读项目 `.py` 源码：**\n\n"
             f"【运行环境】\n"
             f"- 项目根目录：`{PROJECT_ROOT}`\n"
-            f"- 便携 Python：`\"{py_cmd}\"`（环境变量 `PYTHONUTF8=1`、`PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`）\n"
+            f"- 便携 Python：`\"{py_cmd}\"`（环境变量 `PYTHONUTF8=1`、`PYTHONPATH={PROJECT_ROOT}{os.pathsep}{_COPISTERIA_SRC}`）\n"
             f"- 技能与速查卡：`{skill_path}` 与 `{read_skill_path}`\n\n"
             f"【硬性防卡死与看图红线】\n"
             f"- **无看图能力立即停机**：首次开图若工具只返回路径/占位文本而无真实图像像素，立刻停止并告知用户切换带视觉能力的客户端。\n"
@@ -8430,15 +8510,15 @@ def build_agent_full_pipeline_prompt(
             f"   - 读 1 遍 `{skill_path}` 与 `{read_skill_path}`，然后运行：\n"
             f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli prepare --run-dir "<run_dir>" --profile workbuddy{pg_flag}`\n'
             f"   - 读 `manifest.json`，先看 `vision_probe_window.view_image_path` 完成阶段 0 看图验真。\n"
-            f"   - **锁定整页拍号（仅运行 1 次 `set-meters`）**：结合 `meter_candidates` 与 `meter_strips` 纵向对照图确认每小节拍号（青色 `high` 采纳多数票并看图无矛盾、灰色 `carry` 沿用前一小节、橙色 `visual_check` 看图实读、紫色 `cadenza?` 核对原图若确为无小节线自由华彩则锁为 `\"unmeasured\"`），写入 `<run_dir>\\step4_omr\\agent_tasks\\_tmp_meters.json` 并运行 1 次：\n"
-            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli set-meters --run-dir "<run_dir>" "<run_dir>\\step4_omr\\agent_tasks\\_tmp_meters.json"`\n'
+            f"   - **锁定整页拍号（仅运行 1 次 `set-meters`）**：结合 `meter_candidates` 与 `meter_strips` 纵向对照图确认每小节拍号（青色 `high` 采纳多数票并看图无矛盾、灰色 `carry` 沿用前一小节、橙色 `visual_check` 看图实读、紫色 `cadenza?` 核对原图若确为无小节线自由华彩则锁为 `\"unmeasured\"`），写入 `<run_dir>/step4_omr/agent_tasks\\_tmp_meters.json` 并运行 1 次：\n"
+            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli set-meters --run-dir "<run_dir>" "<run_dir>/step4_omr/agent_tasks\\_tmp_meters.json"`\n'
             f"   - **逐窗串行精读**（跳过 `out_path` 已存在的自动休止窗；每次只处理 1 窗）：读 `prompt_path`（含锁定拍号、分声部 `↑/↓` 与 `~tie` 底稿、高密小节可编辑 JSON 骨架、连音算术参考与雷达）→ 看主图 `view_image_path` 与全部 `macro_views`（已避开符杠按拍切分的高清放大图，超拍窗已附带 C 档放大图）→ 在底稿骨架上原地修正错音/重降 `bb`(`flat-flat`)/重升 `×`(`double-sharp`)/连音 `tuplet`/小倚音 `grace:true`/共用符头反向符干低音声部，补全 `slurs`/`ties`/力度/颤音 `trill-mark`/延长号 `fermata`/法语词，跨谱表符杠归入同一 `voice` 用 `staff:1/2` 区分（**`8va`/`8vb` 八度虚线统一留到下一步 `spanner-apply` 对照 R2 标尺写入，单窗勿盲猜端点或把 `2 Ped.` 错写成 `15mb`**）→ 单行紧凑 JSON 写入 `_tmp_win.json` 并运行：\n"
-            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save --run-dir "<run_dir>" --agent workbuddy-weak <unit_key> <window_file> "<run_dir>\\step4_omr\\agent_tasks\\_tmp_win.json"`\n'
+            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save --run-dir "<run_dir>" --agent workbuddy-weak <unit_key> <window_file> "<run_dir>/step4_omr/agent_tasks\\_tmp_win.json"`\n'
             f"     若 `stop_retrying` 为 `false`（尤其遇到 `HARD_FIX` 漏音/重降打回），必须打开返回的 `macro_views_for_fix` 微距图把漏删的底稿真音与记号补齐重存；看到 `stop_retrying: true` 立刻下一窗（硬修最多 3 次保存，不写长汇报）。全部完成后跑 1 次 `review-sheet --run-dir \"<run_dir>\"`，对标记漏音/拍数异常的窗口利用开放的 1 次定向补救额度修完重存。\n"
             f"   - **打包补扫跨小节演奏法、发夹线与八度线（常规 1 轮，遇 `needs_spanner_retry: true` 必须补跑第 2 轮，不动已有音高与拍数）**：运行 `\"{py_cmd}\" -X utf8 -m app.agent_step4_cli spanner-prepare --run-dir \"<run_dir>\"{pg_flag}`，读取 `spanner_manifest.json` 并依次查看 R2 `plates[]`（顶部 `RH#`/底部 `LH#` 0 起始标尺）、`corridor_d_sheets[]` 与 `micro_zoom_sheets[]`，把渐强 `<`(crescendo)/渐弱 `>`(diminuendo) 发夹线、全部 `8va`/`8vb`（按 `octave_checklist` 与 R2 标尺精确对齐）、跨小节大圆滑线/延音线、纯文字演奏法(`pizz.`/`arco`/速度表情词)、踏板/颤音/保持音/微距变音修正合并写成 `_tmp_spanner_patch.json` 并运行：\n"
-            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli spanner-apply --run-dir "<run_dir>" "<run_dir>\\step4_omr\\agent_tasks\\_tmp_spanner_patch.json"`\n'
+            f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli spanner-apply --run-dir "<run_dir>" "<run_dir>/step4_omr/agent_tasks/_tmp_spanner_patch.json"`\n'
             f"     若返回 `needs_spanner_retry: true`，**必须**按返回的 `octave_endpoint_mismatches`/`unverified_*`/`dense_bars_missing_slurs` 补看对应图并补跑第 2 轮 `spanner-apply`（上限 2 轮，不得跳过，否则 `compile` 会拦截）。\n"
-            f"5. **Step 5 编译并自动同步到网页端看谱试听**：运行 `status --run-dir \"<run_dir>\"` 确认 `pending_windows == 0`，再运行：\n"
+            f"5. **Step 5 编译并自动同步到网页端看谱试听**：运行 `status --run-dir \"<run_dir>\"` 确认 `pending_windows == 0`，完成 marks-review 后运行：\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile --run-dir "<run_dir>" --agent workbuddy-weak{pg_flag}`\n'
             f"   汇报锁定拍号表、节拍匹配率、DTD 校验、`web_ui_sync` 同步状态与导出 `.musicxml` / 分谱 ZIP 路径（自动推送至 http://127.0.0.1:8000 第 5 步）。{reply_lang_line}"
         )
@@ -8449,7 +8529,7 @@ def build_agent_full_pipeline_prompt(
         profile_label = "Weak-Model High-Precision Profile (1-2 bar zoomed windows)"
         sub_rule = (
             "if pending windows `<= 4`, process directly; if `5-12`, spawn **2-3 parallel subagents** (3-4 windows each) if supported (otherwise run sequentially); "
-            "if `> 12`, spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**"
+            "if `> 12`, optionally spawn **3-5 parallel subagents** (4-6 windows each, relay batches until done). **NEVER spawn a review-only subagent.**"
         )
     else:
         skill_path = PROJECT_ROOT / "agent_skill" / "omr-step4-high" / "SKILL.md"
@@ -8457,8 +8537,8 @@ def build_agent_full_pipeline_prompt(
         profile_label = "Strong-Model Standard High Profile (4-5 bar windows, Short-Batch Relay Parallelism)"
         sub_rule = (
             "if pending windows `<= 3`, process directly; if `4-8`, spawn **2-3 parallel subagents** (disjoint units/pages) if supported (otherwise run sequentially); "
-            "if `9-20`, spawn **3-5 parallel subagents** (`<= 6` windows each); "
-            "if `> 20`, keep **4-6 concurrent parallel subagents** running in **short relay batches of 8-10 windows per subagent** "
+            "if `9-20`, optionally spawn **3-5 parallel subagents** (`<= 6` windows each); "
+            "if `> 20`, optionally keep **4-6 concurrent parallel subagents** running in **short relay batches of 8-10 windows per subagent** "
             "(NEVER assign `> 12` windows to one subagent — accumulating 40-100+ high-res images in one subagent context slows later turns 4-5x; "
             "when a wave finishes, immediately launch the next disjoint 8-10 window wave until `pending_windows == 0`). **NEVER spawn a review-only subagent.**"
         )
@@ -8477,7 +8557,7 @@ def build_agent_full_pipeline_prompt(
         else "- NEVER call `WebSearch`, `WebFetch`, or any internet/browser tool (100% of instruments and notes must come from the local engraved images)."
     )
 
-    return (
+    return _execution_rules(py_cmd) + (
         f"Run the complete **NoteLens End-to-End AI-Assisted Sheet Music Transcription Pipeline (Steps 1→5, 100% Zero External API Key — Desktop Agent Vision Mode)** "
         f"using YOUR OWN built-in multimodal vision to execute every AI decision inside the local CLI ({profile_label}).\n"
         f"**Follow ONLY the exact 5 steps below mechanically — ZERO improvisation, ZERO API calls, NEVER stall in loops:**\n\n"
@@ -8490,7 +8570,7 @@ def build_agent_full_pipeline_prompt(
         f"- NEVER write custom Python/PIL cropping or validation scripts, NEVER edit or inspect `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories.\n"
         f"- Step 4 parallel subagent policy: {sub_rule}\n\n"
         f"[ONLY ALLOWED 5 STEPS]\n"
-        f"1. **Step 2a — Render numbered pages & local staff geometry ($0)**: If `{pdf_arg}` is a placeholder, ask the user ONLY for the local PDF/image path first. Otherwise run from `{PROJECT_ROOT}` with `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT};{_COPISTERIA_SRC}`:\n"
+        f"1. **Step 2a — Render numbered pages & local staff geometry ($0)**: If `{pdf_arg}` is a placeholder, ask the user ONLY for the local PDF/image path first. Otherwise run from `{PROJECT_ROOT}` with `PYTHONUTF8=1` and `PYTHONPATH={PROJECT_ROOT}{os.pathsep}{_COPISTERIA_SRC}`:\n"
         f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-prepare {pdf_arg}{pg_flag}{band_flag}{contemp_flag}`\n'
         f"   Record `run_dir` and `pages`. **Early-stop check**: if `all_non_music` / `should_stop` is `true` (`active_pages == 0`), glance at 1 rendered image (`raw_image` or `numbered_image`) to confirm — if it is indeed NOT sheet music, **STOP IMMEDIATELY** and inform the user (do NOT continue to Steps 2b–5).\n"
         f"2. **Step 2b — Desktop Agent AI Roster + Single-Pass AI Conflict Verification**:\n"
@@ -8513,7 +8593,7 @@ def build_agent_full_pipeline_prompt(
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save --run-dir "<run_dir>" <unit_key> <window_file> <tmp_json_path>`\n'
         f"   - Critical notation rules: MusicXML `8va` MUST use `\"shift_type\":\"down\"`, `8vb` uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues); NEVER invent an unprinted time signature (e.g. `5/4`, `6/4`) to absorb miscounted subdivisions — recount in the printed meter; guitar/bass rhythmic slash strums with no printed fret digits set `\"notehead\":\"slash\"` and OMIT `string`/`fret`. If `needs_fix` flags a real issue, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER skip retrying a `needs_fix: true` window or `compile` will block; if a minor warning remains after retrying, keep best transcription and move on).\n"
         f"5. **Step 5 — Compile & Auto-Sync into Web Software (Tab 5 Preview & Playback)**:\n"
-        f"   - Run `status --run-dir \"<run_dir>\"` to confirm `pending_windows == 0`, then immediately run:\n"
+        f"   - Run `status --run-dir \"<run_dir>\"` to confirm `pending_windows == 0`, then finish the required marks-review and run:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile --run-dir "<run_dir>"{pg_flag}`\n'
         f"   - `compile` automatically pushes the compiled Step 5 MusicXML into the running local web app (`http://127.0.0.1:8000` Tab 5) so the user can view the engraved score and listen immediately. Check `web_ui_sync.synced` in the JSON output and report beat exact rate, DTD violations, `integrity_audit`, Step 2/3 single-pass AI notes, `web_ui_sync` status, and exported MusicXML / Parts ZIP paths.{reply_lang_line}"
     )
@@ -11591,9 +11671,15 @@ def main() -> None:
     p_zm.add_argument("--ref", choices=["", "rest", "articulation"], default="", help="Optional top standard symbol reference card")
     p_zm.add_argument("--corridor", choices=["", "top", "bottom"], default="", help="Optional Level D pure corridor strip (top=8va, bottom=hairpin)")
 
+    p_review_marks = sub.add_parser("marks-review", help="Inspect page markings before export")
+    p_review_marks.add_argument("--run-dir", required=True)
+    p_review_marks.add_argument("--confirm", type=int, help="Page compared to the original")
+    p_review_marks.add_argument("--token", default="")
+    p_review_marks.add_argument("--evidence", default="", help="Describe visible text and marks checked")
     p_stat = sub.add_parser("status", help="Show completed vs pending windows by page")
     p_stat.add_argument("--run-dir", default="", help="Run directory or run_id (default: latest Step 3 run)")
 
+    p_stat.add_argument("--brief", action="store_true")
     p_save = sub.add_parser("save", help="Validate and atomically save one window transcription JSON")
     p_save.add_argument("--run-dir", default="", help="Run directory or run_id (default: latest Step 3 run)")
     p_save.add_argument("--agent", default="desktop-agent-high", help="Optional agent/model label")
@@ -11684,8 +11770,10 @@ def main() -> None:
             ref_kind=args.ref,
             corridor=args.corridor,
         )
+    elif args.cmd == "marks-review":
+        res = _delivery(rd, show_review=True, confirm=args.confirm, token=args.token, evidence=args.evidence)
     elif args.cmd == "status":
-        res = cmd_status(rd)
+        res = _delivery(rd) if args.brief else cmd_status(rd)
     elif args.cmd == "save":
         res = cmd_save(rd, args.unit_key, args.window_file, args.json_input, agent_label=args.agent)
     elif args.cmd == "compile":
@@ -11699,6 +11787,8 @@ def main() -> None:
     else:
         raise SystemExit(f"Unknown command: {args.cmd}")
     print(json.dumps(res, ensure_ascii=False, indent=2))
+    if args.cmd in ("compile", "marks-review") and res.get("ok") is False:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

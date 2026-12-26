@@ -5,6 +5,10 @@ display_name: "NoteLens 乐谱高精度转录（WorkBuddy / DeepSeek 版）"
 category: Music
 ---
 
+## Resume and final review (applies to every profile)
+Use the interpreter and paths from the generated command (on macOS/Linux use the active environment and colon-separated PYTHONPATH). All parallel counts are optional. Use serial execution at any size if needed. A prepared run resumes with status --brief, without re-preparing. Prioritize first_required_retry, then first_pending. Correct local warnings and continue until all windows are present.
+Before compile, after all saves and patches, run marks-review --run-dir "<run_dir>". Verify the page and its windows visually against saved_marks, including all printed musical words, technique and articulation, dynamics, wedges, slurs, and suspicious rests. Correct omissions via save, then refresh marks-review. Confirm each visually checked page with --confirm PAGE --token TOKEN --evidence "concrete positions and findings". A changed page must be checked again. Never auto-confirm. Compile only once ready_to_compile is true and remaining checks are complete. Report residual warnings as draft issues.
+
 # NoteLens · WorkBuddy + DeepSeek 高精度防循环识谱协议
 
 本技能驱动 NoteLens 主引擎（`app.agent_step4_cli`），覆盖交响总谱、钢琴大谱表、合唱声乐、吉他/贝斯 TAB 与架子鼓。

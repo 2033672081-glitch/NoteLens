@@ -9,11 +9,15 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.1.0](https://img.shields.io/badge/Release-v1.1.0_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.1.1](https://img.shields.io/badge/Release-v1.1.1_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多言語対応)
 
 </div>
+
+> **v1.1.1 · デスクトップエージェントの更新**
+>
+> 既存の作業は `status --brief` で再開できます。書き出す前に `marks-review` で各ページの記号を原譜と照合してください。未処理の区間や欠落を埋める休符がある場合は書き出しを停止します。更新後はアプリを再起動し、新しい指示を使用してください。[手順](docs/agent-review.md)
 
 <p align="center">
   <img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="NoteLens シベリウス交響曲第5番 64ページ総譜と MusicXML 4.0 対照" width="100%" />
@@ -24,7 +28,7 @@
 NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線追跡、移調楽器判定、小節線スライス、拍値整合性および MusicXML 4.0 DTD 検証）と**高性能マルチモーダル視覚モデル**（手持ちの VLM API またはデスクトップ AI エージェント連携）を組み合わせています。
 
 - **音楽情報を丸ごと再現**：音高・リズムだけでなく、スラー、強弱記号、アーティキュレーション、歌詞、音楽用語まで保持します。
-- **5 言語の演奏表記を自動標準化**：イタリア語・ドイツ語・フランス語・英語・ロシア語の表情記号や奏法指示を、MuseScore / Sibelius / Dorico / Cubase 共通の標準音楽用語へ自動変換します。
+- **音楽記号の確認**　スラー、強弱記号、アーティキュレーション、歌詞、発想標語を原譜と照合できます。
 - **ワンクリックで MusicXML 4.0 ＆ MIDI 書き出し（v1.0.2）**：ローカル WebMscore によりオフライン試聴、原譜との光学ワイプ比較に加え、標準 MusicXML 4.0、MIDI（`.mid`）、パート譜、`.wav` 書き出しに対応します。
 - **マルチエージェント並列高速化**：複数ページの総譜を扱う際、複数エージェントを並列起動して所要時間を数倍短縮できます。
 
@@ -69,7 +73,7 @@ NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線�
 
 ### Windows ポータブル版（おすすめ・Python 不要）
 
-[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) から **`NoteLens-v1.1.0-win64-portable.zip`** をダウンロードして解凍し、**`NoteLens.exe`** をダブルクリックするとデスクトップアプリがそのまま起動します（組み込み Python 3.12、`Copista` 学習済み重み、`BACHI` 和声モデル重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）。
+[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) から **`NoteLens-v1.1.1-win64-portable.zip`** をダウンロードして解凍し、**`NoteLens.exe`** をダブルクリックするとデスクトップアプリがそのまま起動します（組み込み Python 3.12、`Copista` 学習済み重み、`BACHI` 和声モデル重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）。
 
 ### macOS / Linux（ソース実行・Python 3.11+）
 

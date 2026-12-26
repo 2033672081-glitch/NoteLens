@@ -9,11 +9,15 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.1.0](https://img.shields.io/badge/Release-v1.1.0_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.1.1](https://img.shields.io/badge/Release-v1.1.1_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#internationalization)
 
 </div>
+
+> **v1.1.1 · Desktop Agent**
+>
+> Existing transcriptions can resume with `status --brief`. Before exporting, run `marks-review` and compare each page with its saved markings. Missing windows and placeholder rests now block export. For an older task, restart NoteLens and use the updated instructions. See [the upgrade guide](docs/agent-review.md).
 
 <p align="center">
   <img src="docs/assets/showcase_00_sibelius_64p_en.jpg" alt="NoteLens Sibelius Symphony No. 5 64-page Full Orchestral Score to MusicXML 4.0" width="100%" />
@@ -24,7 +28,7 @@
 Standard optical music recognition tools often scramble notes on dense orchestral scores, multi-voice solo violin, skewed vintage scans, or rock band TAB books — and routinely drop slurs, dynamics, articulations, lyrics, and foreign expression terms.
 
 NoteLens combines a **local deterministic geometry engine** with **strong multimodal vision models** (via your own VLM API or desktop AI Agents):
-- **Complete Musical Semantics**: Preserves not only pitch and rhythm, but also slurs, dynamics, hairpins, articulations, lyrics, and music terminology.
+- **Review musical markings** — Check slurs, dynamics, hairpins, articulations, lyrics and expression text against the original score.
 - **5-Language Term Auto-Normalization**: Automatically converts Italian, German, French, English, and Russian expression & technique markings into standard universal notation terms recognized by MuseScore, Sibelius, Dorico, Cubase, and FL Studio.
 - **Deterministic Structure & Multi-Format Export**: Local code handles pixel-accurate staff tracking, transposing part detection, 3× barline corridor slicing, beat-conservation verification, and MusicXML 4.0 DTD checks — with built-in one-click export to **MusicXML 4.0**, **MIDI (`.mid`)**, part packs, and offline **`.wav`** audio.
 
@@ -128,7 +132,7 @@ Please install and launch the open-source desktop app NoteLens (https://github.c
 
 ### Windows Portable Build (Recommended — Ready to Run)
 
-Download **`NoteLens-v1.1.0-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
+Download **`NoteLens-v1.1.1-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
 
 The Windows portable build includes an embedded Python 3.12 runtime, `Copista` local anchor weights, `BACHI` neural harmony weights, and the `MuseScore_General_HQ.sf3` offline SoundFont — no Python installation needed.
 
