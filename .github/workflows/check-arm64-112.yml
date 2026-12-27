@@ -1,0 +1,45 @@
+name: Check NoteLens v1.1.2 on Apple Silicon
+on:
+  push:
+    branches: [release/check-arm64-1.1.2]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9edc8748ba26bd11260ea048af2d3a3b4d8f6bea
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Get portable build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release download v1.1.2 -p '*macos-arm64-portable.zip*' -D "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          shasum -a 256 -c NoteLens-v1.1.2-macos-arm64-portable.zip.sha256
+          mkdir -p '乐谱 Test'
+          unzip -q NoteLens-v1.1.2-macos-arm64-portable.zip -d '乐谱 Test'
+      - name: Check version, CLI and server
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          target="$RUNNER_TEMP/乐谱 Test/NoteLens"
+          git diff --name-only HEAD^ HEAD | while read -r p; do cmp "$p" "$target/$p"; done
+          cd "$target"
+          test -x NoteLens.app/Contents/MacOS/NoteLens
+          bash -n NoteLens.app/Contents/MacOS/NoteLens
+          export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD:$PWD/vendor/copisteria/src"
+          PY="$PWD/runtime/python/bin/python3"
+          "$PY" -m app.agent_step4_cli --help > "$RUNNER_TEMP/cli.txt"
+          grep diagnostic-zip "$RUNNER_TEMP/cli.txt"
+          "$PY" -m uvicorn app.server:app --host 127.0.0.1 --port 18000 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl -fsS --max-time 5 --retry 18 --retry-delay 2 --retry-connrefused http://127.0.0.1:18000/ -o "$RUNNER_TEMP/page.html"
+          grep -q '下载完整口令' "$RUNNER_TEMP/page.html"
+          "$PY" -m unittest discover -s tests -p 'test_agent*.py'
