@@ -9,15 +9,17 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.1.1](https://img.shields.io/badge/Release-v1.1.1_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.1.2](https://img.shields.io/badge/Release-v1.1.2_便携版-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![界面语言: 10种](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多语言支持)
 
 </div>
 
-> **v1.1.1 · 桌面 Agent 识谱更新**
+> **v1.1.2 · 桌面 Agent 识谱更新**
 >
-> 旧任务可以用 `status --brief` 续跑。导出前请使用 `marks-review` 逐页核对原谱和已保存的记号。窗口缺失或存在缺窗占位休止符时，程序会阻止导出。升级后请重启 NoteLens 并使用新口令。详见[升级说明](docs/agent-review.md)。
+> 新增小节线、拍号和逐窗记号复核，严重节拍或结构异常会阻止自动推送。请完整解压，Windows 双击 NoteLens.exe，苹果芯片 Mac 双击同目录的 NoteLens.app。升级后请重新生成 Agent 口令。[升级说明](docs/agent-review.md)
+>
+> [Windows x64](https://github.com/2033672081-glitch/NoteLens/releases/download/v1.1.2/NoteLens-v1.1.2-win64-portable.zip) · [Mac (Apple Silicon)](https://github.com/2033672081-glitch/NoteLens/releases/download/v1.1.2/NoteLens-v1.1.2-macos-arm64-portable.zip)
 
 <p align="center">
   <img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="NoteLens 西贝柳斯第五交响曲 64 页整乐章原谱与 MusicXML 4.0 指挥总谱对照" width="100%" />
@@ -126,13 +128,13 @@ NoteLens 结合**本地确定性几何引擎**与**外部多模态视觉大模�
 ```text
 请帮我在本地安装并启动开源桌面软件 NoteLens（仓库：https://github.com/2033672081-glitch/NoteLens ）：
 1. 如果我是 Windows：优先去 https://github.com/2033672081-glitch/NoteLens/releases 下载最新的 win64-portable.zip 便携包，解压到本地文件夹（已内置 Python、本地模型权重和离线音色库），顺手在桌面建个快捷方式，然后直接运行 NoteLens.exe 打开软件窗口。
-2. 如果我是 macOS/Linux（或便携包下载受阻）：git clone 仓库后按 README_ZH.md 配好环境并启动（下载权重慢时改用镜像 https://hf-mirror.com）。
+2. 苹果芯片 Mac 请下载 macOS arm64 便携包并完整解压，在 NoteLens 文件夹内打开 NoteLens.app。Intel Mac、Linux 或便携包下载受阻时，按 README_ZH.md 从源码启动。
 3. 确认软件成功启动后，告诉我安装位置和下次怎么打开。
 ```
 
 ### Windows 免安装便携版（推荐，下载即用）
 
-前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.1.1-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
+前往 [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) 下载 **`NoteLens-v1.1.2-win64-portable.zip`**，解压到任意目录后双击 **`NoteLens.exe`** 即可打开独立桌面窗口。
 
 便携包已内置独立 Python 3.12 运行环境、`Copista` 本地锚点权重、`BACHI` 神经和声权重与 `MuseScore_General_HQ.sf3` 离线高质量音色库，无需手动安装 Python。
 

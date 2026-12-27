@@ -2984,16 +2984,16 @@ def cmd_prepare(
     if not jobs:
         raise RuntimeError(f"未在 {run_dir} 中匹配到第 4 步切片单元（pages={pages!r}）")
 
-    # Universal Step 3 barline_suspect guard (workbuddy profile): prevent skipping step3-fix
+    # Universal Step 3 barline_suspect guard: prevent skipping step3-fix
     # when Step 3 flagged an abnormally wide bar / missing barline (avoids merging 2 bars into 1!).
-    if prof == "workbuddy" and not ignore_barline_suspect and isinstance(step3, dict):
+    if not ignore_barline_suspect and isinstance(step3, dict):
         selected_pages = {int(j.page_no) for j in jobs}
         suspect_systems: list[dict[str, Any]] = []
         for pg_d in (step3.get("pages") or []):
             if not isinstance(pg_d, dict):
                 continue
             pno = int(pg_d.get("page_no") or 0)
-            if pno not in selected_pages:
+            if pno not in selected_pages or pg_d.get("barline_skipped"):
                 continue
             for si_idx, sys_d in enumerate(pg_d.get("systems") or [], start=1):
                 if not isinstance(sys_d, dict):
@@ -3016,10 +3016,22 @@ def cmd_prepare(
                     f"Prepare blocked: Step 3 flagged {len(suspect_systems)} unresolved barline_suspect system(s) "
                     "(abnormally wide bar / likely missed barline). Inspect the Step 3 barline overlay image and run "
                     "`step3-fix` first so no bar is merged/lost; if visually confirmed accurate (e.g. genuine long cadenza), "
-                    "re-run `prepare --profile workbuddy --ignore-barline-suspect`."
+                    "repeat prepare with the same profile and --ignore-barline-suspect."
                 ),
             }
 
+    from app.step4_omr.schema import load_json_if_exists
+    previous_plan = load_json_if_exists(task_dir / "manifest.json") or {}
+    prior_4a = {} if previous_plan.get("layout_run_id") else load_json_if_exists(run_dir/"step4_omr"/"step4a_copista.json") or {}
+    old_id = previous_plan.get("layout_run_id") or prior_4a.get("layout_run_id")
+    if old_id and step3.get("layout_run_id") and old_id != step3["layout_run_id"]:
+        # Keep the previous snapshot available, but out of the new manifest and lock map.
+        import uuid
+        archive = run_dir/"step4_omr"/"previous_layouts"/uuid.uuid4().hex
+        archive.mkdir(parents=True)
+        for folder in (win_out_dir,task_dir):
+            folder.rename(archive/folder.name)
+            folder.mkdir()
     max_bars = 2 if prof == "precision" else None
     s4a_doc, stats_4a = run_step4a(
         run_dir,
@@ -3035,6 +3047,11 @@ def cmd_prepare(
     meter_strips: list[dict[str, Any]] = []
     meter_strip_by_gm: dict[int, str] = {}
     meter_candidates: dict[int, dict[str, Any]] = {}
+    if prof != "workbuddy":
+        meter_candidates = compute_cross_staff_meter_candidates(jobs, u_map)
+        meter_strips = render_workbuddy_meter_strips(
+            run_dir, jobs, u_map, run_dir/"step4_omr"/"meter_strips", meter_candidates=meter_candidates
+        )
     if prof == "workbuddy":
         wb_dir = run_dir / "step4_omr" / "workbuddy_views"
         wb_macro_dir = run_dir / "step4_omr" / "workbuddy_macros"
@@ -3329,6 +3346,7 @@ def cmd_prepare(
             "run_id": run_dir.name,
             "profile": prof,
             "max_bars_per_window": max_bars,
+            "layout_run_id": step3.get("layout_run_id"),
             "pages_filter": pages or "",
             "skill_prompt_path": str(skill_prompt_file),
             "vision_probe_window": {
@@ -4433,6 +4451,17 @@ def cmd_save(
         if t.get("value")
     }
     prior_ts_values = set(prior_ts_by_bar.values())
+    try:
+        submitted = [int(m.get("global_m") or 0) for m in measures if isinstance(m,dict)]
+    except (TypeError, ValueError):
+        submitted = []
+    if (len(submitted)!=len(measures) or len(set(submitted))!=len(submitted)
+            or (expected_gms and sorted(submitted)!=sorted(expected_gms))):
+        return dict(ok=False, rejected_wrong_measure=True, needs_fix=True, error="MEASURE_COVERAGE",
+                    expected_measures=expected_gms, submitted_measures=submitted, stop_retrying=False,
+                    next_action="Existing save preserved. Supply one record per expected bar in order. For merged boxes repair Step 3 first.")
+    if submitted != sorted(submitted):
+        return dict(ok=False, needs_fix=True, error="MEASURE_ORDER", expected_measures=expected_gms)
     density_by_gm = {
         int(m.get("global_m") or 0): (m.get("density") or {})
         for m in (u4a.get("measures") or [])
@@ -4528,7 +4557,10 @@ def cmd_save(
             active_clef_scan[int(_es_c.get("staff") or 1)] = str(_es_c["clef"])
     entry_state_dict = parsed.get("entry_state") if isinstance(parsed.get("entry_state"), dict) else {}
     exit_state_dict = parsed.get("exit_state") if isinstance(parsed.get("exit_state"), dict) else {}
-    active_ts_scan = str(entry_state_dict.get("time_sig") or fallback_ts or "").strip()
+    start_bar = bar_in_sys_by_gm.get(min(expected_gms, default=0), 0)
+    prior_bars = [n for n in prior_ts_by_bar if n <= start_bar]
+    active_ts_scan = str(entry_state_dict.get("time_sig") or
+                         (prior_ts_by_bar[max(prior_bars)] if prior_bars else "")).strip()
     focus_staff_win: int | None = int(win_meta["focus_staff"]) if win_meta.get("focus_staff") is not None else None
     all_staff_anchors_by_gm = {
         int(m.get("global_m") or 0): list(m.get("anchors") or [])
@@ -4710,8 +4742,8 @@ def cmd_save(
         if raw_ts and not mc.get("unmeasured"):
             norm_raw = "4/4" if raw_ts.upper() == "C" else ("2/2" if raw_ts.upper() in ("C|", "CUT") else raw_ts)
             norm_prev = "4/4" if active_ts_scan.upper() == "C" else ("2/2" if active_ts_scan.upper() in ("C|", "CUT") else active_ts_scan)
-            ts_parts = norm_raw.split("/")
-            ts_valid = len(ts_parts) == 2 and ts_parts[0].isdigit() and ts_parts[1].isdigit() and int(ts_parts[0]) > 0 and int(ts_parts[1]) > 0
+            from app.step4_omr.schema import parse_time_sig
+            ts_valid = bool(parse_time_sig(norm_raw))
             if not ts_valid:
                 schema_issues.append({
                     "global_m": gm,
@@ -4720,6 +4752,7 @@ def cmd_save(
                 })
             else:
                 expected_prior_here = (None if _is_locked_unmeasured else _locked_ts_m) or prior_ts_by_bar.get(bar_in_sys)
+                expected_prior_here = {"C":"4/4", "CUT":"2/2", "C|":"2/2"}.get(str(expected_prior_here).upper(), expected_prior_here)
                 if expected_prior_here and norm_raw != expected_prior_here:
                     _src_lbl = "跨声部锁定拍号" if _locked_ts_m else "Step 2/4a 先验拍号"
                     meter_issues.append({
@@ -6211,25 +6244,6 @@ def cmd_save(
     missing_measures = [gm for gm in expected_gms if gm not in seen_gms]
     extra_measures = [gm for gm in sorted(seen_gms) if gm not in expected_gm_set]
 
-    # Hard-reject 100% wrong-measure saves (e.g. accidentally submitting M18's _tmp_win.json into M15's window):
-    # NEVER overwrite any existing valid window file on disk or burn save_attempt!
-    if expected_gm_set and not (seen_gms & expected_gm_set):
-        return {
-            "ok": False,
-            "rejected_wrong_measure": True,
-            "unit_key": unit_key,
-            "window_file": window_file,
-            "expected_measures": sorted(expected_gm_set),
-            "submitted_measures": sorted(seen_gms),
-            "missing_measures": missing_measures,
-            "extra_measures": extra_measures,
-            "needs_fix": True,
-            "stop_retrying": False,
-            "next_action": (
-                f"REJECTED_WRONG_MEASURE：你提交的 JSON 小节号为 {sorted(seen_gms)}，与当前窗口期望小节 {sorted(expected_gm_set)} 完全不重合！"
-                "本地已拒写以保护原有存档（未消耗重试次数）；请先确认 _tmp_win.json 已覆写为本窗正确的 global_m 后再重新 save！"
-            ),
-        }
     wb_hard_omissions = [
         _oa for _oa in mark_omission_alerts
         if active_profile == "workbuddy"
@@ -6249,6 +6263,28 @@ def cmd_save(
             "missing_inherited_octave_stop_hard",
         )
     ]
+    from app.step4_omr.agent_quality import rhythm, same_draft
+    # Persist real prior/locked changes so the stitcher sees exactly what save checked.
+    for m in out_ms:
+        gm = int(m["global_m"])
+        start = bar_in_sys_by_gm.get(gm)
+        prior = locked_meter_map.get(gm) or prior_ts_by_bar.get(start)
+        if gm == min(expected_gms, default=0) and not prior and not entry_state_dict.get("time_sig"):
+            earlier = [i for i in prior_ts_by_bar if i <= (start or 1)]
+            prior = prior_ts_by_bar[max(earlier)] if earlier else None
+        if not m.get("time_sig") and not m.get("unmeasured") and prior and prior != "unmeasured":
+            m["time_sig"] = prior
+    try:
+        checked = rhythm(out_ms, entry_state_dict)
+    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+        return dict(ok=False, needs_fix=True, error="INVALID_DURATION", next_action="Check the meter, note values, dots and tuplet ratios.")
+    missing_ts = [b["m"] for b in checked if b["issue"] == "unknown_meter" and (b["sounding"] or b["actual"])]
+    if any(b["issue"] == "possible_merged_bars" for b in checked):
+        meter_issues.append(dict(measures=[b["m"] for b in checked if b["issue"]=="possible_merged_bars"],
+                                 message="Possible merged bars. Compare the grid to the original before adjusting durations."))
+    if missing_ts:
+        meter_issues.append(dict(measures=missing_ts, message="Check the printed meter and changes. Set time_sig on the first bar of each window and every change. Never guess 4/4."))
+    draft_matches = same_draft(out_ms, anchors_by_gm)
     needs_fix_flag = bool(
         issues
         or missing_measures
@@ -6281,7 +6317,9 @@ def cmd_save(
     if out_p.is_file():
         try:
             prev_doc = json.loads(out_p.read_text(encoding="utf-8"))
-            prev_attempt = int(prev_doc.get("save_attempt") or 1)
+            if prev_doc.get("layout_run_id") and prev_doc["layout_run_id"] != job.layout_run_id:
+                prev_doc = {"save_attempt": 0}
+            prev_attempt = int(prev_doc.get("save_attempt", 1))
             prev_rescue_granted = bool(prev_doc.get("review_rescue_granted"))
             prev_rescue_used = bool(prev_doc.get("review_rescue_used"))
         except Exception:
@@ -6370,6 +6408,7 @@ def cmd_save(
         "elapsed_sec": 0.0,
         "save_attempt": save_attempt,
         "save_needs_fix": needs_fix_flag,
+        "draft_matches": draft_matches,
         "mark_omission_alerts": mark_omission_alerts[:12],
         "save_issue_summary": issue_summary,
         "unclosed_octave_shifts": unclosed_octave_shifts,
@@ -6384,7 +6423,9 @@ def cmd_save(
         "unit_key": unit_key,
         "window_file": window_file,
         "measures_saved": len(out_ms),
-        "beat_exact": len(out_ms) - len(issues),
+        "beat_exact": sum(not b["issue"] for b in checked),
+        "rhythm_review": [b for b in checked if b["issue"]],
+        "draft_review": "Draft identical. Recheck pitches, tuplets, key changes, accidentals and marks on the clean image. Keep correct notes." if draft_matches else "",
         "beat_issues": issues,
         "missing_measures": missing_measures,
         "extra_measures": extra_measures,
@@ -6711,7 +6752,7 @@ def cmd_save(
 
 def _build_all_rest_measures(job: Any) -> list[dict[str, Any]]:
     ts_by_bar = {int(t.get("bar_in_system") or 0): str(t.get("value") or "") for t in (job.time_signatures_prior or []) if t.get("value")}
-    cur_ts = ts_by_bar.get(1) or next(iter(ts_by_bar.values()), None)
+    cur_ts = ts_by_bar.get(1)
     out = []
     for idx, gm in enumerate(range(job.global_m_start, job.global_m_end + 1), start=1):
         if idx in ts_by_bar:
@@ -6856,12 +6897,16 @@ def cmd_compile(
     s4a = _load_s4a(run_dir)
     u_map = {u["unit_key"]: u for u in s4a.get("units") or []}
 
+    current_keys = {j.unit_key+"::"+wm["window_file"] for j in jobs
+                    for wm in (u_map.get(j.unit_key) or {}).get("reading_windows", [])}
     sub_wins: dict[str, dict[str, Any]] = {}
     foreign_run_windows: list[dict[str, Any]] = []
     if win_out_dir.is_dir():
         for fp in sorted(win_out_dir.glob("*.json")):
             try:
                 doc = json.loads(fp.read_text(encoding="utf-8"))
+                if doc["unit_key"]+"::"+doc["window_file"] not in current_keys:
+                    continue
                 doc_lrid = str(doc.get("layout_run_id") or "").strip()
                 doc_rname = str(doc.get("run_dir_name") or "").strip()
                 if (doc_lrid and doc_lrid != str(layout_run_id)) or (doc_rname and doc_rname != run_dir.name):
@@ -7050,6 +7095,7 @@ def cmd_compile(
         "density_routing": True,
         "dual_image": True,
         "trust_mode": "vlm_first",
+        "agent_reviewed": True,
         "window_calls": list(sub_wins.values()),
         "units": stitched_units,
     }
@@ -7121,13 +7167,20 @@ def cmd_compile(
     from app.step4_omr.agent_delivery import audit_export
     metrics["delivery"] = delivery
     metrics["mark_audit"] = audit_export(stitched_units, fs_path) if fs_path.is_file() else {}
-    metrics["ok"] = fs_path.is_file()
+    from app.step4_omr.agent_quality import final_checks
+    quality = final_checks(step5_summary["full_score"], metrics["mark_audit"], stitched_units,
+                           fs_path, audit, stats_4c) if fs_path.is_file() else {"blockers":["missing_xml"],"warnings":[]}
+    normalization = step5_summary.get("bar_structure_normalized") or {}
+    if normalization.get("split_count") or normalization.get("merged_count"):
+        quality["warnings"].append("bar_numbers_changed_check_splits_and_merges")
+    metrics["quality"] = quality
+    metrics["ok"] = fs_path.is_file() and not quality["blockers"]
     metrics["requires_review"] = bool(
-        not metrics["ok"] or unfixed_windows or metrics["mark_audit"].get("absent_in_export")
+        not metrics["ok"] or unfixed_windows or quality["warnings"] or metrics["mark_audit"].get("absent_in_export")
         or step5_summary["full_score"].get("status") != "OK")
-    if not metrics["ok"] or metrics["mark_audit"].get("absent_in_export"):
-        metrics["ok"] = False
-        metrics["message"] = "Draft only. Missing MusicXML file or lost notation category. Inspect mark_audit."
+    metrics["delivery_status"] = "draft" if metrics["requires_review"] else "verified_checks"
+    if not metrics["ok"]:
+        metrics["message"] = "Draft only. Automatic delivery blocked. Inspect quality, mark_audit and original bars."
         metrics["web_ui_sync"] = {"synced": False}
         atomic_write_json(out_dir / "step4_metrics.json", metrics)
         return metrics
@@ -7159,6 +7212,7 @@ def cmd_compile(
         atomic_write_json(sync_fp, {
             "seq": prev_seq + 1,
             "sync_id": sync_id,
+            "requires_review": metrics["requires_review"],
             "run_id": short_rid,
             "job_id": "",
             "file": fs_file,
@@ -7182,7 +7236,7 @@ def cmd_compile(
 
         resp = httpx.post(
             "http://127.0.0.1:8000/api/agent/notify-complete",
-            json={"run_id": short_rid, "run_dir": str(run_dir), "step5_file": fs_file, "sync_id": sync_id},
+            json={"run_id": short_rid, "run_dir": str(run_dir), "step5_file": fs_file, "sync_id": sync_id, "requires_review": metrics["requires_review"]},
             timeout=5.0,
             trust_env=False,
         )
@@ -7197,6 +7251,8 @@ def cmd_compile(
                 })
     except Exception:
         pass
+    web_sync["signal_written"] = disk_synced
+    web_sync["display_confirmed"] = False
     metrics["web_ui_sync"] = web_sync
     atomic_write_json(out_dir / "step4_metrics.json", metrics)
     return metrics
@@ -7210,8 +7266,9 @@ def _execution_rules(py_cmd: str, run_dir=None) -> str:
         "All parallel counts below are OPTIONAL upper bounds. When unavailable or limited, "
         "use fewer workers or run serially for ANY number of windows. Never wait for another Agent.\n"
         "Resume the specified run with its existing profile and pages when a manifest already exists. "
-        "Do not repeat preparation. For a fresh task prepare once. "
+        "Prepare once per layout. Repeat only after a layout correction. "
         f'After each batch and on resume run `{cli} status --brief --run-dir "{rd}"`. '
+        'Read each clean image before comparing the draft. Inspect meter_strips and key_clef_summary against the page. Write the verified time_sig on the first bar of EVERY window and every change. Use attributes_changes with staff, at_event_idx=0 and fifths for key changes. Check tuplets, accidentals, cue notes, multirests, dots, ties and slurs separately. Preserve genuine pickups and free passages. Never force a fit by changing notes, inventing meters or hiding barlines. Resolve first_quality_repair from the original. If a grid is wrong, fix Step 3 once, prepare again and reread renumbered windows. When evidence is insufficient report the exact unresolved window and preserve progress.\n'
         "Take first_required_retry, then first_pending. Review the original for each window, "
         "including all printed expression and tempo text, tenuto/staccato/accent, technique, dynamics, "
         "wedges and slurs. Missing or unclear marks require visual checking, never invented notation. "
@@ -7223,10 +7280,10 @@ def _execution_rules(py_cmd: str, run_dir=None) -> str:
         "articulations, dynamics, wedge direction, ties and phrase ends. If a mark was missed, correct the saved "
         "window with save, preserving notes, then fetch a fresh review_token. "
         "Only after looking at the images repeat marks-review with --confirm PAGE --token TOKEN "
-        '--evidence "specific visible markings and positions, corrections or verified absence". '
+        '--evidence "<page-review.json>". For pages containing notes write a UTF-8 JSON object following evidence_schema, keyed by window number as a string. Each sounding window requires one sounding bar m, its meter, a specific detail including a pitch or beat number, the whole window\'s marks categories and key_changes (ordered fifths). Use verified_absent=true only after checking both margins, and free_reason for free meter. For rest-only pages use a detailed note. Generic checklists are rejected. '
         "Continue with the next returned page until ready_to_compile is true. Never automate confirmations. "
         "Follow all remaining checks, then compile. If blocked, use the returned action and retry. "
-        "Treat requires_review or WARN as a draft and report actual issues.\n"
+        "Use quality.final_exact and quality.final_total from the final file. For WARN, inspect quality.residual, return to the original and do one targeted correction pass, refresh reviews and recompile only after corrections. Label remaining requires_review as draft. A sync signal alone does not prove display. For persistent failure run diagnostic-zip --run-dir \"<run_dir>\" locally and tell the user it includes score data and paths. Never upload it.\n"
     )
 
 
@@ -7341,7 +7398,7 @@ def build_agent_handoff_prompt(
             f"   - Write **compact single-line JSON** (no indentation/newlines) to a unique temp file and run:\n"
             f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} <unit_key> <window_file> <tmp_json_path>`\n'
             f"   - Inspect `needs_fix`, `octave_shift_check`, `meter_change_check`, `mark_omission_alerts`, and `echo_summary`: if any error or genuine omission is flagged, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER ignore `needs_fix: true` on try 1 or `compile` will block). If a minor beat warning remains after retrying, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
-            f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then finish the required marks-review and run (after required visual review, `compile` auto-balances beats):\n"
+            f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then finish the required marks-review and run (after required visual review, `compile` checks the final file):\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile{rd_flag}{pg_flag}`\n'
             f"   Report beat exact rate, DTD violations, `integrity_audit`, any residual bar warnings, and exported file paths (auto-synced to http://127.0.0.1:8000 Tab 5).{reply_lang_line}"
         )
@@ -7367,8 +7424,8 @@ def build_agent_handoff_prompt(
         f"   - Critical notation rules: MusicXML `8va` (1 octave higher) MUST use `\"shift_type\":\"down\"`, `8vb` (1 octave lower) uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues); NEVER invent an unprinted time signature (e.g. `5/4`, `6/4`) to absorb miscounted subdivisions — recount in the printed meter; for guitar/bass rhythmic slash strums with no printed fret digits, set `\"notehead\":\"slash\"` and OMIT `string`/`fret`.\n"
         f"   - Write **compact single-line JSON** (no indentation/newlines) to a unique temp file and run:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save{rd_flag} <unit_key> <window_file> <tmp_json_path>`\n'
-        f"   - Inspect `needs_fix` (and `octave_shift_check` / `meter_change_check` if present): if `true`, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER skip retrying a `needs_fix: true` window or `compile` will block). If a minor beat warning remains after retrying, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
-        f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then finish the required marks-review and run (after required visual review, `compile` auto-balances beats):\n"
+        f"   - Inspect `needs_fix` (and `octave_shift_check` / `meter_change_check` if present): if `true`, re-check `zoom_clean_path` and re-save (max 2 retries per window; resolve first_required_retry and first_quality_repair before compiling). If a minor beat warning remains after retrying, **NEVER stop or abort** — keep your best transcription and proceed to the next window.\n"
+        f"4. **Verify completion & compile**: Run `status` to confirm `pending_windows == 0`, then finish the required marks-review and run (after required visual review, `compile` checks the final file):\n"
         f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile{rd_flag}{pg_flag}`\n'
         f"   Report beat exact rate, DTD violations, `integrity_audit`, any residual bar warnings, and exported file paths (auto-synced to http://127.0.0.1:8000 Tab 5).{reply_lang_line}"
     )
@@ -7487,7 +7544,9 @@ def _summarize_step3_triage(out_dir: Path, layout: dict[str, Any]) -> dict[str, 
         pno = int(p.get("page_no") or 0)
         gfile = str(p.get("grid_file") or "")
         gpath = out_dir / "step3_crops" / "pages_grid" / gfile if gfile else None
-        bsus = bool(p.get("barline_suspect"))
+        from app.step4_omr.agent_quality import layout_checks
+        check_rows = layout_checks(p)
+        bsus = bool(p.get("barline_suspect") or check_rows)
         if bsus:
             barline_suspect_pages.append(pno)
         flagged_units: list[dict[str, Any]] = []
@@ -7535,6 +7594,8 @@ def _summarize_step3_triage(out_dir: Path, layout: dict[str, Any]) -> dict[str, 
             "page_no": pno,
             "grid_image": str(gpath) if gpath and gpath.is_file() else "",
             "barline_suspect": bsus,
+            "visual_checks": check_rows,
+            "bar_counts": [s.get("measure_count") for s in p.get("systems", [])],
             "barline_suspect_reason": str(p.get("barline_suspect_reason") or ""),
             "units_count": len(p.get("units") or []),
             "flagged_units": flagged_units,
@@ -7547,6 +7608,9 @@ def _summarize_step3_triage(out_dir: Path, layout: dict[str, Any]) -> dict[str, 
         "run_dir": str(out_dir),
         "total_units": total_units,
         "critical_doubts": crit_n,
+        "total_measures": layout.get("total_measures"),
+        "patch_schema": {"barline_overrides":[{"page_no":1,"systems_xs":{"1":["left","internal x values","right"]}}]},
+        "check": "Count every system on the grid. Check stems, wide boxes, multirests and small alternatives. Exclude a confirmed ossia from the linear part in step2-apply and reslice.",
         "warning_doubts": warn_n,
         "barline_suspect_pages": barline_suspect_pages,
         "needs_triage": bool(crit_n > 0 or warn_n > 0 or barline_suspect_pages),
@@ -7614,8 +7678,13 @@ def cmd_step2_prepare(
             }
             for a in (p.get("local_anchors") or p.get("resolved_staves") or [])
         ]
+        from statistics import median
+        sizes = [a["y1"]-a["y0"] for a in anchors_brief if a["staff_lines"] == 5 and a["y1"] > a["y0"]]
+        small = [a["staff_id"] for a in anchors_brief if len(sizes)>=3 and a["staff_lines"]==5
+                 and 0 < a["y1"]-a["y0"] < .82 * median(sizes)]
         pages_brief.append({
             "page_no": pno,
+            "check_small_staff_ids": small,
             "excluded": bool(p.get("excluded")),
             "page_category": str(p.get("page_category") or "music"),
             "raw_image": str(p.get("raw_image") or ""),
@@ -7722,6 +7791,14 @@ def cmd_step2_apply(run_dir: Path, patch_input: str) -> dict[str, Any]:
         elif patch.get("page_no") is not None and isinstance(patch.get("resolved_staves"), list):
             patch_pages = [{"page_no": int(patch["page_no"]), "staves": patch["resolved_staves"]}]
 
+    for pp in patch_pages:
+        if pp.get("excluded") is not True and "staves" in pp and (
+                not isinstance(pp["staves"], list) or not any(isinstance(st,dict) for st in pp["staves"])):
+            return dict(ok=False, error="EMPTY_ROSTER", page_no=pp.get("page_no"),
+                        message="Page preserved. Supply the complete roster, omit unchanged pages, or explicitly set excluded=true for a non-music page.",
+                        proceed_to_step3=False, retry_without_consuming_pass=True)
+    if isinstance(patch,list):
+        patch = {"pages": patch_pages}
     applied_pages_count = 0
     applied_staves_count = 0
     for pp in patch_pages:
@@ -7970,6 +8047,9 @@ def cmd_step2_apply(run_dir: Path, patch_input: str) -> dict[str, Any]:
                             _cur_s["system_idx"] = _cur_sys
             for idx_new, st in enumerate(new_resolved, 1):
                 st["staff_id"] = idx_new
+            if not new_resolved and (prev_by_id or anc_by_id):
+                return dict(ok=False, error="EMPTY_ROSTER", page_no=pno, proceed_to_step3=False,
+                            message="Refusing to remove every staff. Use excluded=true for a non-music page.")
             p_rec["resolved_staves"] = new_resolved
             applied_staves_count += len(new_resolved)
 
@@ -8167,26 +8247,20 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
         raise FileNotFoundError(f"step3_page_layout.json not found in {run_dir}; run step3-slice first")
     layout = json.loads(layout_path.read_text(encoding="utf-8"))
 
+    example = {"barline_overrides":[{"page_no":1,"systems_xs":{"1":[20,350,710]}}]}
+    if not isinstance(patch, dict) or not any(patch.get(k) for k in
+            ("barline_overrides","pages","unit_overrides","skip_false_positives","skip_all_remaining")):
+        return dict(ok=False, proceed_to_step4=False, error="EMPTY_OR_UNKNOWN_PATCH", example=example,
+                    retry_without_consuming_pass=True)
     applied_unit_overrides = 0
-    for uo in (patch.get("unit_overrides") or []):
-        if not isinstance(uo, dict):
-            continue
-        layout = apply_step3_unit_override(
-            run_dir,
-            int(uo["page_no"]),
-            int(uo["unit_idx"]),
-            c_top=uo.get("c_top"),
-            c_bot=uo.get("c_bot"),
-            ops=uo.get("ops"),
-            reset=bool(uo.get("reset", False)),
-        )
-        applied_unit_overrides += 1
     applied_barline_overrides = 0
     ignored_barline_entries: list[dict[str, Any]] = []
     barline_entries: list[dict[str, Any]] = []
     for bo in (patch.get("barline_overrides") or []):
         if isinstance(bo, dict):
             barline_entries.append(bo)
+        else:
+            ignored_barline_entries.append(dict(entry=bo, reason="Expected a barline object"))
     # Also accept intuitive {"pages":[{"page_no":3,"systems":[{"system_idx":3,"barline_xs":[...]}]}]} format
     for pg in (patch.get("pages") or []):
         if not isinstance(pg, dict) or pg.get("page_no") is None:
@@ -8202,7 +8276,7 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
             if not isinstance(sy_p, dict):
                 continue
             s_id = sy_p.get("system_idx") or sy_p.get("system")
-            bxs = sy_p.get("barline_xs") or sy_p.get("xs")
+            bxs = sy_p.get("barline_xs") or sy_p.get("barlines") or sy_p.get("xs")
             if s_id is not None and isinstance(bxs, list):
                 sys_map[re.sub(r"^[sS]", "", str(s_id).strip())] = bxs
             elif s_id is not None and (sy_p.get("action") or sy_p.get("add_xs") or sy_p.get("add_x_ratios") or sy_p.get("remove_xs")):
@@ -8292,7 +8366,7 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
         for sy_p in (bo.get("systems") or []):
             if isinstance(sy_p, dict):
                 s_id = sy_p.get("system_idx") or sy_p.get("system")
-                bxs = sy_p.get("barline_xs") or sy_p.get("xs")
+                bxs = sy_p.get("barline_xs") or sy_p.get("barlines") or sy_p.get("xs")
                 if s_id is not None and isinstance(bxs, list):
                     p_map[re.sub(r"^[sS]", "", str(s_id).strip())] = [float(x) for x in bxs]
                     matched_any = True
@@ -8301,7 +8375,7 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
         flat_sid = bo.get("system_idx") if bo.get("system_idx") is not None else bo.get("system")
         if flat_sid is not None:
             sid_key = re.sub(r"^[sS]", "", str(flat_sid).strip())
-            flat_bxs = bo.get("barline_xs") or bo.get("xs")
+            flat_bxs = bo.get("barline_xs") or bo.get("barlines") or bo.get("xs")
             if isinstance(flat_bxs, list):
                 p_map[sid_key] = [float(x) for x in flat_bxs]
                 matched_any = True
@@ -8375,6 +8449,32 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
                 "reason": "unrecognized barline_overrides format (use systems_xs, barline_xs, or system_idx + action:'add'/'remove' + x/x_ratio)",
             })
 
+    import math
+    invalid = list(ignored_barline_entries)
+    for page, overrides in pending_page_overrides.items():
+        pg = page_lookup.get(page) or {}
+        known = {str(sy.get("system_idx")) for sy in pg.get("systems", [])}
+        for system, xs in overrides.items():
+            if (system not in known or len(xs)<2 or any(not math.isfinite(x) or x<0 or x>float(pg.get("width") or math.inf) for x in xs)
+                    or any(a>=b for a,b in zip(xs,xs[1:]))):
+                invalid.append(dict(page_no=page, system_idx=system, reason="Unknown system or invalid ordered boundary coordinates"))
+    if (invalid or reset_pages-set(page_lookup) or
+            (not barline_entries and (patch.get("pages") or patch.get("barline_overrides")))):
+        return dict(ok=False, proceed_to_step4=False, applied_barline_overrides=0, ignored_barline_entries=invalid,
+                    error="INVALID_BARLINE_PATCH", example=example, retry_without_consuming_pass=True)
+    for uo in (patch.get("unit_overrides") or []):
+        if not isinstance(uo, dict):
+            continue
+        layout = apply_step3_unit_override(
+            run_dir,
+            int(uo["page_no"]),
+            int(uo["unit_idx"]),
+            c_top=uo.get("c_top"),
+            c_bot=uo.get("c_bot"),
+            ops=uo.get("ops"),
+            reset=bool(uo.get("reset", False)),
+        )
+        applied_unit_overrides += 1
     for pno in sorted(reset_pages):
         layout = apply_step3_barline_override(run_dir, pno, systems_xs=None, reset=True, source="ai")
         applied_barline_overrides += 1
@@ -8402,30 +8502,15 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
         )
         applied_skip_false_positives += 1
 
-    # Never silently clear barline_suspect if caller supplied barline_overrides that all failed to parse!
-    if barline_entries and applied_barline_overrides == 0 and ignored_barline_entries:
-        out_err = _summarize_step3_triage(run_dir, layout)
-        out_err["ok"] = False
-        out_err["applied_barline_overrides"] = 0
-        out_err["ignored_barline_entries"] = ignored_barline_entries
-        out_err["proceed_to_step4"] = False
-        out_err["error"] = (
-            "barline_overrides was provided but 0 entries were applied! "
-            "Supported formats: {\"page_no\":6,\"systems_xs\":{\"2\":[x0,x1,...]}} OR "
-            "{\"page_no\":6,\"system_idx\":2,\"action\":\"add\",\"x_ratio\":0.785} (or \"x\":1372)."
-        )
-        return out_err
-
-    # Hard anti-stall guard: Step 3 AI error correction runs AT MOST 1 pass.
-    # If any doubts/barline suspects still remain after this single pass, auto-skip them so Step 4 starts immediately.
-    pre_summary = _summarize_step3_triage(run_dir, layout)
-    auto_skipped = False
-    if patch.get("skip_all_remaining") or (
-        pre_summary.get("needs_triage") and patch.get("auto_skip_after_fix", True) is not False
-    ):
+    if patch.get("skip_all_remaining"):
         layout = skip_step3_review(run_dir, skip_all=True, skip_barline_suspect=True)
-        auto_skipped = True
-
+    layout = layout.get("layout", layout)
+    auto_skipped = bool(patch.get("skip_all_remaining"))
+    if layout.get("layout_run_id") and (applied_barline_overrides or applied_unit_overrides
+                                        or applied_skip_false_positives or auto_skipped):
+        import uuid
+        layout["layout_run_id"] = uuid.uuid4().hex[:16]
+        atomic_write_json(layout_path, layout)
     out = _summarize_step3_triage(run_dir, layout)
     out["needs_triage"] = False if auto_skipped else out["needs_triage"]
     out["auto_skipped_remaining"] = auto_skipped
@@ -8437,7 +8522,12 @@ def cmd_step3_fix(run_dir: Path, patch_input: str) -> dict[str, Any]:
     )
     if ignored_barline_entries:
         out["ignored_barline_entries"] = ignored_barline_entries
-    out["proceed_to_step4"] = True
+    out["proceed_to_step4"] = not any(
+        sy.get("barline_suspect") and not (sy.get("barline_ai_edited") or sy.get("barline_user_edited"))
+        for pg in layout.get("pages", []) for sy in pg.get("systems", []))
+    if not out["proceed_to_step4"]:
+        out["next_action"] = "Check remaining boxes on the grid. Only if they are correct pass --ignore-barline-suspect to prepare."
+    out["requires_prepare"] = True
     return out
 
 
@@ -8502,10 +8592,10 @@ def build_agent_full_pipeline_prompt(
             f"   记下 `run_dir` 与 `pages`；若 `all_non_music` / `should_stop` 为 `true`，看 1 张图确认非乐谱后立刻停机。\n"
             f"2. **Step 2b 盘点乐器声部名册（最多 1 轮冲突复核）**：看活跃页的 `numbered_image`（需要时看 `left_strip_image`），识别每条谱表的英文标准乐器名（如 `Piano`、`Violin`、`Bb Clarinet`；钢琴双手同系统设相同 `grand_staff_group: \"piano_1\"`）、`transposition_key`、`clef`、`key_fifths`、`score_mode`（`concert`/`transposing`），写紧凑 JSON 并运行：\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-apply --run-dir "<run_dir>" "<run_dir>\\step2_patch.json"`\n'
-            f"   若 `needs_verify` 为 `true` 仅复核 1 次并再运行 1 次 `step2-apply`，随后立刻进入 Step 3。{band_note_zh}\n"
+            f"   若 `needs_verify` 为 `true` 仅复核 1 次并再运行 1 次 `step2-apply`，核实活动页数，禁止提交空 staves。分清替代谱行与提示音。{band_note_zh}\n"
             f"3. **Step 3 切片与最多 1 轮纠错**：运行：\n"
             f'   `"{py_cmd}" -X utf8 -m app.agent_step4_cli step3-slice --run-dir "<run_dir>"`\n'
-            f'   若 `needs_triage` 为 `true`，查看告警图 1 次写补丁（小节线纠偏格式：`{{"barline_overrides":[{{"page_no":3,"systems_xs":{{"3":[左边界,...,右边界]}}}}]}}`）并运行 1 次 `step3-fix --run-dir "<run_dir>" "<run_dir>\\step3_patch.json"`，确认 `applied_overrides_count > 0` 后进入 Step 4。\n'
+            f'   逐行看网格图核对小节数、疑似符干和小字替代谱行，误切时写补丁（小节线纠偏格式：`{{"barline_overrides":[{{"page_no":3,"systems_xs":{{"3":[左边界,...,右边界]}}}}]}}`）并运行 1 次 `step3-fix --run-dir "<run_dir>" "<run_dir>\\step3_patch.json"`，核对 ok、applied_barline_overrides 和 bar_counts。格式错误可更正一次，仅在看图确认余下均为误报后加 --ignore-barline-suspect。\n'
             f"4. **Step 4 微距识谱（`--profile workbuddy`）**：\n"
             f"   - 读 1 遍 `{skill_path}` 与 `{read_skill_path}`，然后运行：\n"
             f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli prepare --run-dir "<run_dir>" --profile workbuddy{pg_flag}`\n'
@@ -8565,7 +8655,7 @@ def build_agent_full_pipeline_prompt(
         f"- **ZERO API KEY**: The user has NO external LLM API configured. NEVER ask for an API key or call any external LLM endpoint; all local geometry, slicing, verification, and MusicXML synthesis run via local CLI while YOU act as the vision AI.\n"
         f"- **BLIND-CLIENT / NO-VISION EARLY STOP**: Before making ANY visual judgment in Step 2b/3/4, check the very first image returned by your image viewer tool. If the tool returns ONLY a file path, blob ID, metadata stub, or placeholder text without visible image pixels — or if your active model lacks native image vision — **STOP IMMEDIATELY**. Do NOT proceed to Step 2b/3/4/5, NEVER guess instruments, corridor decisions, or notes from filenames or musical memory, and tell the user this desktop client cannot view score images (recommend switching to a multimodal vision client or using API mode in NoteLens).\n"
         f"- **NON-SHEET-MUSIC EARLY STOP**: If the user's input file is NOT sheet music (e.g., regular photo, app/game screenshot, plain text document, table, cover/preface only, blank page, or lyrics/chords without printed music staves), **STOP IMMEDIATELY** — do NOT invent instruments, do NOT run Steps 3/4/5, and briefly tell the user what the file actually is and ask for a sheet-music PDF/image.\n"
-        f"- **HARD ANTI-STALL RULE**: Step 2 AI Conflict Verification runs **AT MOST 1 PASS** (the 2nd `step2-apply` automatically skips any leftover conflicts — immediately advance to Step 3). Step 3 AI Error Correction runs **AT MOST 1 PASS** (`step3-fix` automatically skips any leftover doubts/barline suspects — immediately advance to Step 4). NEVER loop on Step 2 or Step 3.\n"
+        "AT MOST 1 PASS of routine conflict review. A rejected patch does not consume a pass. Correct its format once. Allow one targeted layout recovery on new evidence. Never loop on unchanged input.\n"
         f"{full_web_rule}\n"
         f"- NEVER write custom Python/PIL cropping or validation scripts, NEVER edit or inspect `.py` source files under `{PROJECT_ROOT}`, and NEVER run `ls`/`grep` to explore directories.\n"
         f"- Step 4 parallel subagent policy: {sub_rule}\n\n"
@@ -8579,23 +8669,23 @@ def build_agent_full_pipeline_prompt(
         f"   - Write a compact JSON file (`{{\"metadata\":{{\"title\":\"...\",\"composer\":\"...\",\"score_mode\":\"concert\",\"uses_key_signatures\":true}},\"pages\":[{{\"page_no\":1,\"staves\":[{{\"staff_id\":1,\"system_idx\":1,\"canonical_instrument\":\"Voice\",\"transposition_key\":\"C\",\"clef\":\"G2\",\"key_fifths\":0,\"grand_staff_group\":null}},...]}}]}}`) and apply it:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli step2-apply --run-dir "<run_dir>" <step2_patch.json>`\n'
         f"   - If `should_stop` / `all_non_music` is `true`, **STOP IMMEDIATELY** and inform the user.\n"
-        f"   - **Single-Pass AI Verification (MAX 1 PASS)**: If `needs_verify` is `true` (`conflict_count > 0`), inspect the flagged page(s) ONCE, apply any fixes via one second `step2-apply` call (which automatically skips any residual conflicts and sets `proceed_to_step3: true`), then IMMEDIATELY move to Step 3 — NEVER run a 3rd Step 2 pass.{band_rescue_note}\n"
+        f"   - Verify flagged pages once with step2-apply. Never submit empty staves. Confirm active page counts before slicing. Check for optional small ossia above a matching main staff and keep the alternative out of the linear part. Report any omission. Preserve cues.{band_rescue_note}\n"
         f"3. **Step 3 — Slice & Single-Pass AI Error Correction (MAX 1 PASS)**:\n"
         f'   Run: `"{py_cmd}" -X utf8 -m app.agent_step4_cli step3-slice --run-dir "<run_dir>"`\n'
-        f"   - **Single-Pass AI Error Correction**: If `needs_triage` is `true` (`critical_doubts > 0`, `warning_doubts > 0`, or `barline_suspect_pages` non-empty), inspect the flagged `grid_image` / `ghost_image` / `detail_image` ONCE, write a compact JSON patch (`unit_overrides` / `barline_overrides` / `skip_false_positives`), and run `step3-fix` ONCE:\n"
+        "   - Count bars in every grid_image, inspect visual_checks, ghost_image and detail_image. Check stems, double lines and wide boxes. For discrepancies use step3-fix with full boundaries in page pixels. Example format " '{"barline_overrides":[{"page_no":1,"systems_xs":{"1":[20,360,700]}}]}\n'
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli step3-fix --run-dir "<run_dir>" <step3_patch.json>`\n'
-        f"   - `step3-fix` automatically skips any remaining doubts after that single pass (`proceed_to_step4: true`). IMMEDIATELY move to Step 4 — NEVER run `step3-fix` a second time.\n"
+        "   - Check ok, applied_barline_overrides, new bar_counts and proceed_to_step4. If the remaining flags are confirmed false positives only, prepare with --ignore-barline-suspect. Never ignore a real merged bar.\n"
         f"4. **Step 4 — Prepare & Parallel Multi-Subagent OMR**:\n"
         f"   - Read `{skill_path}` and `{read_skill_path}` in full, then run:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli prepare --run-dir "<run_dir>" --profile {prof}{pg_flag}`\n'
         f"   - Read `manifest_path`. Follow the Step 4 parallel subagent policy above (give each parallel subagent a disjoint slice of `manifest.json` windows, the spec paths, and the exact `save` command).\n"
         f"   - Inside EVERY worker (main or subagent), process **strictly 1 window at a time** (view `prompt_path`, `zoom_clean_path`, `anchored_path` -> write compact single-line JSON -> immediately run `save`; NEVER batch-open all images upfront and NEVER abort mid-run):\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli save --run-dir "<run_dir>" <unit_key> <window_file> <tmp_json_path>`\n'
-        f"   - Critical notation rules: MusicXML `8va` MUST use `\"shift_type\":\"down\"`, `8vb` uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues); NEVER invent an unprinted time signature (e.g. `5/4`, `6/4`) to absorb miscounted subdivisions — recount in the printed meter; guitar/bass rhythmic slash strums with no printed fret digits set `\"notehead\":\"slash\"` and OMIT `string`/`fret`. If `needs_fix` flags a real issue, re-check `zoom_clean_path` and re-save (max 2 retries per window; NEVER skip retrying a `needs_fix: true` window or `compile` will block; if a minor warning remains after retrying, keep best transcription and move on).\n"
+        f"   - Critical notation rules: MusicXML `8va` MUST use `\"shift_type\":\"down\"`, `8vb` uses `\"shift_type\":\"up\"`, end hook uses `\"stop\"` (close inside the window when the dashed hook ends, or set `exit_state.octave_shift` if it genuinely continues); NEVER invent an unprinted time signature (e.g. `5/4`, `6/4`) to absorb miscounted subdivisions — recount in the printed meter; guitar/bass rhythmic slash strums with no printed fret digits set `\"notehead\":\"slash\"` and OMIT `string`/`fret`. If `needs_fix` flags a real issue, re-check `zoom_clean_path` and re-save (max 2 retries per window; resolve first_required_retry and first_quality_repair before compiling; if a minor warning remains after retrying, keep best transcription and move on).\n"
         f"5. **Step 5 — Compile & Auto-Sync into Web Software (Tab 5 Preview & Playback)**:\n"
         f"   - Run `status --run-dir \"<run_dir>\"` to confirm `pending_windows == 0`, then finish the required marks-review and run:\n"
         f'     `"{py_cmd}" -X utf8 -m app.agent_step4_cli compile --run-dir "<run_dir>"{pg_flag}`\n'
-        f"   - `compile` automatically pushes the compiled Step 5 MusicXML into the running local web app (`http://127.0.0.1:8000` Tab 5) so the user can view the engraved score and listen immediately. Check `web_ui_sync.synced` in the JSON output and report beat exact rate, DTD violations, `integrity_audit`, Step 2/3 single-pass AI notes, `web_ui_sync` status, and exported MusicXML / Parts ZIP paths.{reply_lang_line}"
+        f"   - `compile` requests synchronization of eligible Step 5 MusicXML into the running local web app (`http://127.0.0.1:8000` Tab 5) so the user can view the engraved score and listen immediately. Check `web_ui_sync.synced` in the JSON output and report beat exact rate, DTD violations, `integrity_audit`, Step 2/3 single-pass AI notes, `web_ui_sync` status, and exported MusicXML / Parts ZIP paths.{reply_lang_line}"
     )
 
 
@@ -11671,6 +11761,8 @@ def main() -> None:
     p_zm.add_argument("--ref", choices=["", "rest", "articulation"], default="", help="Optional top standard symbol reference card")
     p_zm.add_argument("--corridor", choices=["", "top", "bottom"], default="", help="Optional Level D pure corridor strip (top=8va, bottom=hairpin)")
 
+    p_diag_zip = sub.add_parser("diagnostic-zip", help="Create local Agent diagnostics. Includes score data and file paths.")
+    p_diag_zip.add_argument("--run-dir", required=True)
     p_review_marks = sub.add_parser("marks-review", help="Inspect page markings before export")
     p_review_marks.add_argument("--run-dir", required=True)
     p_review_marks.add_argument("--confirm", type=int, help="Page compared to the original")
@@ -11741,7 +11833,11 @@ def main() -> None:
     elif args.cmd == "step3-slice":
         res = cmd_step3_slice(rd)
     elif args.cmd == "step3-fix":
-        res = cmd_step3_fix(rd, args.json_input)
+        try:
+            res = cmd_step3_fix(rd, args.json_input)
+        except (TypeError, ValueError, KeyError) as exc:
+            res = dict(ok=False, proceed_to_step4=False, error="INVALID_STEP3_PATCH", message=str(exc),
+                       next_action="Check page_no, systems_xs and numeric boundaries against the current layout.")
     elif args.cmd == "prepare":
         res = cmd_prepare(
             rd,
@@ -11770,6 +11866,9 @@ def main() -> None:
             ref_kind=args.ref,
             corridor=args.corridor,
         )
+    elif args.cmd == "diagnostic-zip":
+        from app.step4_omr.agent_quality import diagnostics
+        res = diagnostics(rd, _delivery(rd))
     elif args.cmd == "marks-review":
         res = _delivery(rd, show_review=True, confirm=args.confirm, token=args.token, evidence=args.evidence)
     elif args.cmd == "status":
@@ -11787,7 +11886,7 @@ def main() -> None:
     else:
         raise SystemExit(f"Unknown command: {args.cmd}")
     print(json.dumps(res, ensure_ascii=False, indent=2))
-    if args.cmd in ("compile", "marks-review") and res.get("ok") is False:
+    if args.cmd in ("compile", "marks-review", "step2-apply", "step3-fix", "save", "prepare") and res.get("ok") is False:
         raise SystemExit(2)
 
 

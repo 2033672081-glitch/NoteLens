@@ -361,8 +361,7 @@ def run_step4c(
                     if int(tsp.get("bar_in_system") or 0) == 1 and tsp.get("value"):
                         cur_ts = str(tsp["value"])
                         break
-            if not cur_ts and job.time_signatures_prior:
-                cur_ts = str(job.time_signatures_prior[0].get("value") or "") or None
+
 
         out_ms: list[dict[str, Any]] = []
         v_band_kw = {
@@ -376,11 +375,16 @@ def run_step4c(
             mc = copy.deepcopy(m_raw)
             gm = int(mc.get("global_m") or 0)
             bar_in_sys = int(mc.get("bar_in_system") or 1)
+            if not mc.get("time_sig") and not mc.get("unmeasured"):
+                explicit = next((t.get("value") for t in job.time_signatures_prior
+                                 if int(t.get("bar_in_system") or 1) == bar_in_sys), None)
+                if explicit and (not cur_ts or bar_in_sys > 1):
+                    cur_ts = str(explicit)
             if mc.get("time_sig"):
                 # Avoid blindly letting a stale 4b concurrent entry_state meter override a verified carried meter
                 # when 4b's own voices don't match 4b's ts
                 ts_4b = str(mc["time_sig"])
-                if cur_ts and ts_4b != cur_ts:
+                if cur_ts and ts_4b != cur_ts and not step4b_doc.get("agent_reviewed"):
                     v_as_4b = verify_measure(
                         dict(mc, time_sig=ts_4b), active_ts_str=ts_4b, n_staves=job.n_staves, is_unpitched=job.is_unpitched,
                         barline_trust=job.barline_trust, unit_trust=job.unit_trust, is_first_measure_of_piece=(gm == 1),
@@ -417,7 +421,7 @@ def run_step4c(
             # Zero-cost unanimous multi-voice meter reconciliation:
             # If >=2 independent voices all agree on the exact same beat duration matching a recently verified meter
             # in this piece (e.g. 2/8 or 3/8 after a stale concurrent 3/4 entry_state), adopt that meter directly.
-            if ver0["hard_errors"] > 0 and len(ver0.get("voice_beats") or []) >= 2:
+            if not step4b_doc.get("agent_reviewed") and ver0["hard_errors"] > 0 and len(ver0.get("voice_beats") or []) >= 2:
                 uniq_q = {vb["actual_quarters"] for vb in ver0["voice_beats"]}
                 if len(uniq_q) == 1:
                     for cand_ts in reversed(seen_meters_by_track.get(tkey) or []):
@@ -465,7 +469,7 @@ def run_step4c(
                         ver0["needs_ghost_review"] = False
                         ver0["confirmed_missed_barline_2x"] = True
 
-            if ver0["hard_errors"] == 0:
+            if ver0["hard_errors"] == 0 and ver0["beat_check"] == "exact":
                 before_exact += 1
                 tb["before_ghost_exact"] += 1
 
@@ -474,7 +478,7 @@ def run_step4c(
                 _cm_cand = cached_measures[(ukey, gm)]
                 if str((_cm_cand.get("verification") or {}).get("source_4b_sha1") or "") == m4b_sha1:
                     cm = copy.deepcopy(_cm_cand)
-                    if cm["verification"]["hard_errors"] == 0:
+                    if cm["verification"]["hard_errors"] == 0 and cm["verification"].get("beat_check") == "exact":
                         after_exact += 1
                         tb["after_ghost_exact"] += 1
                     out_ms.append(cm)
@@ -517,7 +521,7 @@ def run_step4c(
             cur_ver["trust_guard_applied"] = bool(
                 cur_ver["hard_errors"] > 0 and (job.barline_trust == "high" or job.unit_trust == "high")
             )
-            if cur_ver["hard_errors"] == 0:
+            if cur_ver["hard_errors"] == 0 and cur_ver["beat_check"] == "exact":
                 cur_ver["status"] = "repaired" if repair_notes else "ok"
                 after_exact += 1
                 tb["after_ghost_exact"] += 1
@@ -680,7 +684,7 @@ def run_step4c(
             if repair_notes:
                 ghost_repaired += 1
                 by_tier[u_tier]["ghost_repaired"] += 1
-            if cur_ver["hard_errors"] == 0:
+            if cur_ver["hard_errors"] == 0 and cur_ver["beat_check"] == "exact":
                 cur_ver["status"] = "repaired" if repair_notes else "ok"
                 after_exact += 1
                 by_tier[u_tier]["after_ghost_exact"] += 1
@@ -755,6 +759,9 @@ def run_step4c(
     stats = {
         "model": model_used,
         "measures_total": total_ms,
+        "beat_checks": {kind: sum(1 for u in verified_units for m in u.get("measures", [])
+                                 if (m.get("verification") or {}).get("beat_check") == kind)
+                        for kind in ("exact", "mismatch", "pickup", "unknown", "free")},
         "before_ghost_exact": before_exact,
         "after_ghost_exact": after_exact,
         "before_exact_rate": round(before_exact / max(1, total_ms), 4),

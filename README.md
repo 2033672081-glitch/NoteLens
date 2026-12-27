@@ -9,15 +9,17 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.1.1](https://img.shields.io/badge/Release-v1.1.1_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.1.2](https://img.shields.io/badge/Release-v1.1.2_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#internationalization)
 
 </div>
 
-> **v1.1.1 · Desktop Agent**
+> **v1.1.2 · Desktop Agent**
 >
-> Existing transcriptions can resume with `status --brief`. Before exporting, run `marks-review` and compare each page with its saved markings. Missing windows and placeholder rests now block export. For an older task, restart NoteLens and use the updated instructions. See [the upgrade guide](docs/agent-review.md).
+> Desktop Agent now checks bar boundaries, time signatures and notation window by window. Severe timing or layout issues block automatic delivery. Extract the full folder, launch NoteLens.exe on Windows or NoteLens.app on Apple Silicon, then generate new instructions. [Upgrade guide](docs/agent-review.md)
+>
+> [Windows x64](https://github.com/2033672081-glitch/NoteLens/releases/download/v1.1.2/NoteLens-v1.1.2-win64-portable.zip) · [Mac (Apple Silicon)](https://github.com/2033672081-glitch/NoteLens/releases/download/v1.1.2/NoteLens-v1.1.2-macos-arm64-portable.zip)
 
 <p align="center">
   <img src="docs/assets/showcase_00_sibelius_64p_en.jpg" alt="NoteLens Sibelius Symphony No. 5 64-page Full Orchestral Score to MusicXML 4.0" width="100%" />
@@ -126,13 +128,13 @@ Runs on **CPU-only** computers (no NVIDIA GPU needed).
 ```text
 Please install and launch the open-source desktop app NoteLens (https://github.com/2033672081-glitch/NoteLens):
 1. On Windows: download the latest win64-portable.zip from https://github.com/2033672081-glitch/NoteLens/releases, extract it to a local folder (includes bundled Python, Copista weights, and offline SoundFont), create a desktop shortcut, and launch NoteLens.exe.
-2. On macOS/Linux (or if portable download fails): git clone the repo and follow README.md to set up the virtual environment and start the app (use mirror https://hf-mirror.com if weight download is slow).
+2. On Apple Silicon, extract the macOS arm64 portable ZIP and open NoteLens.app inside the intact NoteLens folder. For Intel Macs, Linux or if a download fails, follow the source setup in README.md.
 3. Tell me the installation path and how to launch it next time once running.
 ```
 
 ### Windows Portable Build (Recommended — Ready to Run)
 
-Download **`NoteLens-v1.1.1-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
+Download **`NoteLens-v1.1.2-win64-portable.zip`** from [GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases), extract to any folder, and double-click **`NoteLens.exe`** to open the standalone desktop window.
 
 The Windows portable build includes an embedded Python 3.12 runtime, `Copista` local anchor weights, `BACHI` neural harmony weights, and the `MuseScore_General_HQ.sf3` offline SoundFont — no Python installation needed.
 

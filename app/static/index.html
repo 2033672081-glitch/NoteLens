@@ -1740,16 +1740,7 @@
             const res = await fetch(`/api/step4/agent-prompt?${qs.toString()}`);
             const data = await res.json();
             if (!res.ok || !data.ok || !data.prompt) throw new Error(data.error || "生成口令失败");
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              await navigator.clipboard.writeText(data.prompt);
-            } else {
-              const ta = document.createElement("textarea");
-              ta.value = data.prompt;
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand("copy");
-              document.body.removeChild(ta);
-            }
+            if (!await copyAgentText(data.prompt)) return;
             if (box) {
               box.textContent = okMsg;
             }
@@ -3559,7 +3550,47 @@
     let rosterStep4AutoSyncedJobId = "";
     let rosterStep4WasRunning = false;
 
-    async function openStep4InPreview(runId, xmlFile = "", autoSwitch = true) {
+    async function copyAgentText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) { /* Permission denied or no clipboard API. */ }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.readOnly = true;
+      ta.style.cssText = "position:fixed;left:-10000px;top:0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        if (document.execCommand("copy")) {
+          ta.remove();
+          return true;
+        }
+      } catch (_) {}
+      const dialog = document.createElement("dialog");
+      dialog.style.cssText = "width:min(680px,85vw);border:0;border-radius:12px;padding:22px";
+      const msg = document.createElement("p");
+      msg.textContent = "浏览器未允许自动复制。口令已选中，请按 ⌘C 或 Ctrl+C，或下载文本文件。";
+      ta.style.cssText = "display:block;width:100%;height:38vh;margin:12px 0";
+      const link = document.createElement("a");
+      link.download = "NoteLens-Agent.txt";
+      link.href = URL.createObjectURL(new Blob([text], {type:"text/plain;charset=utf-8"}));
+      link.textContent = "下载完整口令";
+      const close = document.createElement("button");
+      close.textContent = "关闭";
+      close.style.marginLeft = "24px";
+      close.onclick = () => dialog.close();
+      dialog.onclose = () => { URL.revokeObjectURL(link.href); dialog.remove(); };
+      dialog.append(msg, ta, link, close);
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      ta.focus();
+      ta.select();
+      return false;
+    }
+
+    async function openStep4InPreview(runId, xmlFile = "", autoSwitch = true, silent = false) {
       if (!runId) return false;
       try {
         const resp = await fetch(`/api/llm/roster/${encodeURIComponent(runId)}/step4/load_preview`, {
@@ -3581,10 +3612,11 @@
         updateActiveTaskBar({ hasStep5: true });
         if (autoSwitch) {
           await switchTab("preview", { skipAutoSync: true });
+          if (!previewScore || previewDirty || previewLoadedJobId !== data.job_id) return false;
         }
         return true;
       } catch (err) {
-        if (autoSwitch) alert("载入实时看谱与试听失败：" + (err.message || err));
+        if (autoSwitch && !silent) alert("载入实时看谱与试听失败：" + (err.message || err));
         return false;
       }
     }
@@ -7318,7 +7350,11 @@
         $("previewMetricsStrip").classList.add("hidden");
         $("previewMetricsStrip").innerHTML = "";
       }
-      if ($("previewComparePanel")) $("previewComparePanel").classList.add("hidden");
+      if (window.__nlResetStudio) window.__nlResetStudio();
+      else {
+        $("previewComparePanel")?.classList.add("hidden");
+        $("previewSvgWrap")?.classList.remove("hidden");
+      }
       if ($("previewCompareBtn")) $("previewCompareBtn").classList.remove("is-on");
       previewStavesByPage = [];
       previewStaffLabels = [];
@@ -9914,6 +9950,7 @@
         applyCompareZoom();
       });
 
+      window.__nlResetStudio = () => setStudioView("score");
       function setStudioView(view) {
         if (studioViewSeg) {
           studioViewSeg.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.sview === view));
@@ -10085,16 +10122,7 @@
             const resp = await fetch(`/api/agent/full-pipeline-prompt?${qs.toString()}`);
             const data = await resp.json();
             if (!resp.ok || !data.ok || !data.prompt) throw new Error(data.error || data.detail || "生成提示词失败");
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              await navigator.clipboard.writeText(data.prompt);
-            } else {
-              const ta = document.createElement("textarea");
-              ta.value = data.prompt;
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand("copy");
-              document.body.removeChild(ta);
-            }
+            if (!await copyAgentText(data.prompt)) return;
             if ($u("importStatusLine")) {
               $u("importStatusLine").textContent = (homeAgentProfile === "workbuddy" || homeAgentProfile === "precision")
                 ? "已复制 Agent 弱模型高精度全流程口令（适配 Qoder / WorkBuddy / 千问 / DeepSeek），直接粘贴到桌面端 AI Agent 即可自动调用本程序"
@@ -10112,37 +10140,42 @@
 
       // Auto-sync external desktop Agent completion -> Studio
       const AGENT_SYNC_STORAGE_KEY = "ikayas_last_loaded_agent_sync_id";
-      let agentSyncBusy = false;
+      let agentSyncBusy = false, loadedAgentSync = "", failedSync = "", attempts = 0;
       async function pollAgentSync(initial = false) {
-        if (agentSyncBusy) return;
-        if (!initial && document.visibilityState === "hidden") return;
+        if (agentSyncBusy || (!initial && document.visibilityState === "hidden")) return;
         agentSyncBusy = true;
         try {
           const resp = await fetch("/api/agent/latest-sync", { cache: "no-store" });
           if (!resp.ok) return;
           const data = await resp.json();
-          const syncId = String((data && data.sync_id) || "");
-          const runId = String((data && data.run_id) || "");
-          const completedAt = Number((data && data.completed_at) || 0);
-          if (!syncId || !runId) return;
-          let seenId = "";
-          try { seenId = localStorage.getItem(AGENT_SYNC_STORAGE_KEY) || ""; } catch (_) {}
-          if (syncId === seenId) return;
-          if (initial && completedAt > 0 && (Date.now() / 1000 - completedAt) > 7200) {
-            try { localStorage.setItem(AGENT_SYNC_STORAGE_KEY, syncId); } catch (_) {}
+          const syncId = String(data?.sync_id || "");
+          const runId = String(data?.run_id || "");
+          if (!syncId || !runId || syncId === loadedAgentSync) return;
+          if (initial && data.completed_at && Date.now()/1000 - Number(data.completed_at) > 7200) {
+            loadedAgentSync = syncId;
             return;
           }
-          try { localStorage.setItem(AGENT_SYNC_STORAGE_KEY, syncId); } catch (_) {}
+          try { if (localStorage.getItem(AGENT_SYNC_STORAGE_KEY) === syncId) return; } catch (_) {}
+          if (failedSync !== syncId) { attempts = 0; failedSync = syncId; }
+          if (attempts >= 3) return;
           try {
-            if (typeof loadRosterHistoryList === "function") await loadRosterHistoryList(runId);
-            if (typeof loadRosterRunById === "function") await loadRosterRunById(runId, { autoSwitchTab: false });
-            if (typeof openStep4InPreview === "function") await openStep4InPreview(runId, "", true);
-            if ($u("importStatusLine")) $u("importStatusLine").textContent = `已自动载入 Agent 完成的乐谱「${data.title || runId}」`;
-          } catch (_) {}
-        } catch (_) {
-        } finally {
-          agentSyncBusy = false;
-        }
+            await loadRosterHistoryList(runId);
+            await loadRosterRunById(runId, {autoSwitchTab:false});
+            if (!await openStep4InPreview(runId, "", true, true)) throw Error("谱面尚未成功渲染");
+            loadedAgentSync = syncId;
+            try { localStorage.setItem(AGENT_SYNC_STORAGE_KEY, syncId); } catch (_) {}
+            const message = (data.requires_review ? "已载入待复核草稿 · " : "已载入 Agent 乐谱 · ") + (data.title || runId);
+            if ($u("importStatusLine")) $u("importStatusLine").textContent = message;
+            if (data.requires_review && $u("previewStatus")) $u("previewStatus").textContent = message;
+          } catch (err) {
+            attempts++;
+            const msg = "Agent 谱面载入失败 · " + (err.message || err) +
+              (attempts < 3 ? "，稍后自动重试" : "，请刷新页面重试或从历史任务打开");
+            for (const id of ["importStatusLine","previewStatus"]) if ($u(id)) $u(id).textContent = msg;
+          }
+        } catch (err) {
+          console.warn("NoteLens sync", err);
+        } finally { agentSyncBusy = false; }
       }
       setTimeout(() => pollAgentSync(true), 350);
       setInterval(() => pollAgentSync(false), 3000);

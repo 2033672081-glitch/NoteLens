@@ -321,6 +321,7 @@ def _detect_system_measure_grid(
     med_sp: float,
     expected_measures: int | None = None,
     grand_staff_pairs: list[tuple[float, float]] | None = None,
+    gray_source: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Detect unified barline X coordinates across ALL staves in one system via vertical voting,
     cross-checked against Step 2's `measure_count`."""
@@ -740,6 +741,7 @@ def _detect_system_measure_grid(
 
     peak_meta: dict[float, tuple[float, float, float]] = {}  # px -> (dirty_ratio, grand_cor, max_any_cor)
     clean_raw_peaks: list[tuple[float, float]] = []
+    recovered, uncertain = [], []
     for px, ps in raw_peaks:
         idx_p = max(0, min(span_w - 1, int(round(px - xa))))
         v_rat_p = float(vote_ratio[idx_p])
@@ -760,6 +762,19 @@ def _detect_system_measure_grid(
         f_limit = (0.85 if n5_cnt == 2 else 0.75) if solid_grand_bar else 0.45
         if (not is_multi_corridor_barline) and n5_cnt >= 1 and f_ratio >= f_limit:
             continue
+        solo = (n_st == 1 and n5_cnt == 1 and med_sp >= 7 and gray_source is not None
+                and gray_source.shape == ink.shape and str(use_staves[0].get("staff_type") or "5-line") == "5-line")
+        if solo:
+            top, bottom = round(use_staves[0]["y0"]), round(use_staves[0]["y1"])
+            x = round(px)
+            margin, outside = max(1,round(.25*med_sp)), max(4,round(.95*med_sp))
+            # A stroke continuing well beyond the outer line is usually a stem.
+            if (3.6 * med_sp <= bottom-top <= 4.4 * med_sp and x >= 3 and x+4 < w and
+                    any(t.size and np.any(t < 140, axis=1).mean() >= .85 for t in (
+                        gray_source[max(0,top-outside):max(0,top-margin),x-2:x+3],
+                        gray_source[bottom+margin:bottom+outside,x-2:x+3]))):
+                uncertain.append(px)
+                continue
         # Rule 1: Grand-staff corridor hard verification (piano/harp/celesta/organ hands bridged by real barline!)
         if (not is_multi_corridor_barline) and g_pairs:
             if g_cor < 0.55 and d_ratio >= 0.45:
@@ -768,14 +783,27 @@ def _detect_system_measure_grid(
                 continue
         # Rule 2: Universal tight-contact notehead/beam exclusion (protected whenever ANY bracketed corridor has >=0.78 unbroken barline!)
         if (not is_multi_corridor_barline) and d_ratio >= 0.55 and m_cor < 0.78 and g_cor < 0.68:
-            continue
+            # A slur above a solo stave or a close accidental can dirty the flanks.
+            # Rescue only strokes with a solid core, no fused head and no long tail.
+            if not solo or ps < .98 or not 3.6 * med_sp <= bottom-top <= 4.4 * med_sp:
+                continue
+            strip = gray_source[max(0,top):bottom+1, x-3:x+4]
+            if not strip.size:
+                continue
+            # Solid core or well-isolated antialiased rule on bright paper.
+            avg = strip.mean(axis=0)
+            isolated = min(avg[0],avg[-1]) >= 150
+            if not (avg.min() < 20 or (isolated and avg.min() < 40 and (strip<110).mean(axis=0).max() >= .94)):
+                uncertain.append(px)
+                continue
+            recovered.append(px)
         peak_meta[px] = (d_ratio, g_cor, m_cor)
         clean_raw_peaks.append((px, ps))
 
     # Suppress double-barlines AND adjacent downbeat chord-stem echoes within min_bar_w (real bars are always >= 5.6*sp wide)
     cluster_sep = min_bar_w
     merged_peaks: list[tuple[float, float]] = []
-    for px, ps in sorted(clean_raw_peaks, key=lambda t: -t[1]):
+    for px, ps in sorted(clean_raw_peaks, key=lambda t: (t[0] in recovered, -t[1])):
         if all(abs(px - mx) >= cluster_sep for mx, _ in merged_peaks):
             merged_peaks.append((px, ps))
     merged_peaks.sort(key=lambda t: t[0])
@@ -968,6 +996,8 @@ def _detect_system_measure_grid(
         "x_right": round(x_right, 1),
         "barline_xs": barline_xs,
         "measure_boxes": measure_boxes,
+        "recovered_barline_xs": [x for x in recovered if x in barline_xs],
+        "possible_barline_xs": [x for x in uncertain if all(abs(x-b) >= min_bar_w for b in barline_xs)],
         "detected_count": len(merged_peaks) + 1,
         "expected_count": exp_m or len(measure_boxes),
         "confidence": confidence,
@@ -4234,7 +4264,7 @@ def run_step3_cropping(
             grid = _detect_system_measure_grid(
                 ink, sys_sts, s_ref_x0, s_ref_x1, s_sp,
                 expected_measures=exp_mc,
-                grand_staff_pairs=grand_pairs,
+                grand_staff_pairs=grand_pairs, gray_source=gray,
             )
             auto_bar_xs = list(grid["barline_xs"])
             p_bov = barline_ov_map.get(f"p{pno:03d}") or {}
@@ -4365,6 +4395,8 @@ def run_step3_cropping(
                 "warning": grid["warning"],
                 "barline_xs": grid["barline_xs"],
                 "auto_barline_xs": auto_bar_xs,
+                "recovered_barline_xs": grid.get("recovered_barline_xs", []),
+                "possible_barline_xs": grid.get("possible_barline_xs", []),
                 "measure_boxes": grid["measure_boxes"],
                 "barline_user_edited": barline_user_edited,
                 "barline_suspect": bool(sys_suspect_reasons),

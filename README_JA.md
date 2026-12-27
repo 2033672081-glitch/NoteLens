@@ -9,15 +9,17 @@
 [English](README.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-09655d.svg)](LICENSE)
-[![Release v1.1.1](https://img.shields.io/badge/Release-v1.1.1_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
+[![Release v1.1.2](https://img.shields.io/badge/Release-v1.1.2_Portable-0d9488.svg)](https://github.com/2033672081-glitch/NoteLens/releases)
 [![Output: MusicXML 4.0 & MIDI](https://img.shields.io/badge/Output-MusicXML_4.0_%26_MIDI-16191B.svg)](docs/examples/)
 [![UI Languages: 10](https://img.shields.io/badge/UI_Languages-10-5E5953.svg)](#多言語対応)
 
 </div>
 
-> **v1.1.1 · デスクトップエージェントの更新**
+> **v1.1.2 · デスクトップエージェントの更新**
 >
-> 既存の作業は `status --brief` で再開できます。書き出す前に `marks-review` で各ページの記号を原譜と照合してください。未処理の区間や欠落を埋める休符がある場合は書き出しを停止します。更新後はアプリを再起動し、新しい指示を使用してください。[手順](docs/agent-review.md)
+> 小節線、拍子、記号の照合を強化しました。拍数や楽譜の構造に重大な問題がある場合は自動送信を停止します。フォルダー全体を展開し、Windows は NoteLens.exe、Apple Silicon 搭載 Mac は NoteLens.app を開いて、新しい指示を生成してください。[更新手順](docs/agent-review.md)
+>
+> [Windows x64](https://github.com/2033672081-glitch/NoteLens/releases/download/v1.1.2/NoteLens-v1.1.2-win64-portable.zip) · [Mac (Apple Silicon)](https://github.com/2033672081-glitch/NoteLens/releases/download/v1.1.2/NoteLens-v1.1.2-macos-arm64-portable.zip)
 
 <p align="center">
   <img src="docs/assets/showcase_00_sibelius_64p.jpg" alt="NoteLens シベリウス交響曲第5番 64ページ総譜と MusicXML 4.0 対照" width="100%" />
@@ -73,7 +75,7 @@ NoteLens は、**ローカル決定論的ジオメトリエンジン**（五線�
 
 ### Windows ポータブル版（おすすめ・Python 不要）
 
-[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) から **`NoteLens-v1.1.1-win64-portable.zip`** をダウンロードして解凍し、**`NoteLens.exe`** をダブルクリックするとデスクトップアプリがそのまま起動します（組み込み Python 3.12、`Copista` 学習済み重み、`BACHI` 和声モデル重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）。
+[GitHub Releases](https://github.com/2033672081-glitch/NoteLens/releases) から **`NoteLens-v1.1.2-win64-portable.zip`** をダウンロードして解凍し、**`NoteLens.exe`** をダブルクリックするとデスクトップアプリがそのまま起動します（組み込み Python 3.12、`Copista` 学習済み重み、`BACHI` 和声モデル重み、オフライン音源 `MuseScore_General_HQ.sf3` 同梱）。
 
 ### macOS / Linux（ソース実行・Python 3.11+）
 

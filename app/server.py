@@ -4542,6 +4542,7 @@ def _load_persisted_agent_sync() -> dict[str, Any]:
                                 "file": str(saved.get("file") or ""),
                                 "title": str(saved.get("title") or ""),
                                 "completed_at": saved_ts,
+                                "requires_review": bool(saved.get("requires_review")),
                             })
                     _AGENT_SYNC_FILE_MTIME = st_mtime
             except Exception:
@@ -4597,6 +4598,7 @@ def notify_agent_compile_complete(payload: dict = Body(default={})) -> JSONRespo
         _AGENT_SYNC_STATE["job_id"] = str(info.get("job_id") or "")
         _AGENT_SYNC_STATE["file"] = str(info.get("file") or "")
         _AGENT_SYNC_STATE["title"] = title
+        _AGENT_SYNC_STATE["requires_review"] = bool(body.get("requires_review"))
         _AGENT_SYNC_STATE["completed_at"] = time.time()
         snap = dict(_AGENT_SYNC_STATE)
         try:

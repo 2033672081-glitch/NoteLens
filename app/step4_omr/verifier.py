@@ -195,7 +195,7 @@ def verify_measure(
         covered_staves.add(d_staff)
         evs = v.get("events") or []
 
-        exact = True
+        exact = None if unmeasured or expected_q is None else True
         if not unmeasured and expected_q is not None:
             if actual_q != expected_q:
                 if all_voices_are_pickup:
@@ -497,6 +497,8 @@ def verify_measure(
         "doubt_triggers": doubt_cnt,
         "soft_warnings": soft_cnt,
         "needs_ghost_review": (hard_cnt > 0 or doubt_cnt > 0),
+        "beat_check": ("free" if unmeasured else "unknown" if expected_q is None else
+                       "pickup" if all_voices_are_pickup else "exact" if voice_beats and all(v["exact"] for v in voice_beats) else "mismatch"),
         "time_sig_checked": ts_str,
         "voice_beats": voice_beats,
         "issues": issues,
@@ -875,7 +877,8 @@ def verify_all_units(
         doubts_by_m = _doubt_overlapping_measures(job)
         cur_ts = active_ts_by_track.get(tkey)
         if not cur_ts and job.time_signatures_prior:
-            cur_ts = str(job.time_signatures_prior[0].get("value") or "") or None
+            cur_ts = next((str(t["value"]) for t in job.time_signatures_prior
+                           if int(t.get("bar_in_system") or 1)==1 and t.get("value")), None)
 
         verified_ms: list[dict[str, Any]] = []
         for m in u.get("measures") or []:
@@ -900,7 +903,7 @@ def verify_all_units(
             mc["verification"] = ver
             verified_ms.append(mc)
             total_ms += 1
-            if ver["hard_errors"] == 0:
+            if ver["hard_errors"] == 0 and ver["beat_check"] == "exact":
                 exact_ms += 1
             if ver["needs_ghost_review"]:
                 flagged_ms += 1
